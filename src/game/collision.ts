@@ -39,10 +39,20 @@ export class CollisionWorld {
     return b;
   }
 
-  addCircle(c: Circle) {
+  removeCircle(c: Circle) {
+    const i = this.circles.indexOf(c);
+    if (i >= 0) this.circles.splice(i, 1);
+    for (const cell of this.grid.values()) {
+      const j = cell.circles.indexOf(c);
+      if (j >= 0) cell.circles.splice(j, 1);
+    }
+  }
+
+  addCircle(c: Circle): Circle {
     this.circles.push(c);
     for (let cx = Math.floor((c.x - c.r) / CELL); cx <= Math.floor((c.x + c.r) / CELL); cx++)
       for (let cz = Math.floor((c.z - c.r) / CELL); cz <= Math.floor((c.z + c.r) / CELL); cz++) this.cell(cx, cz).circles.push(c);
+    return c;
   }
 
   /** 在 (x,z) 附近有沒有東西（拿來避免把樹種在路上）*/

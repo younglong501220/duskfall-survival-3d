@@ -307,3 +307,17 @@ export function regionName(x: number, z: number): string {
   if (ax <= WALK_HALF) return '小鎮・南北大街';
   return '小鎮';
 }
+
+/** 路邊的廢棄車輛（後車廂可以搜）*/
+export const CARS = [
+  { model: 'car_pickup', x: 12, z: 1.8, rot: Math.PI / 2 + 0.15, name: '小貨卡' },
+  { model: 'car_sports', x: -26, z: -2, rot: -Math.PI / 2 - 0.3, name: '跑車' },
+  { model: 'car_truck', x: 2, z: 30, rot: 0.08, name: '廂型貨車' },
+  { model: 'car_pickup_armored', x: -1.5, z: -27, rot: Math.PI + 0.25, name: '裝甲小貨卡' },
+  { model: 'car_sports', x: 47, z: 2.2, rot: Math.PI / 2 - 0.4, name: '跑車' },
+  { model: 'car_truck', x: -50, z: -1.6, rot: -Math.PI / 2, name: '廂型貨車' },
+  { model: 'car_pickup', x: 24, z: 45, rot: 0.6, name: '小貨卡' },
+];
+
+/** 小鎮水塔：可以裝水 */
+export const WATER_TOWER = { x: -46, z: -46 };

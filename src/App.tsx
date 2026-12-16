@@ -6,6 +6,7 @@ import { clearSave, readSave, type SaveData } from './game/save';
 import { clockText } from './game/daynight';
 import { UpdateBanner, buildId } from './ui/UpdateBanner';
 import { Joystick } from './ui/Joystick';
+import { BagPanel, BodyPanel, CampPanel, CraftPanel, StatusChips, Vitals, type PanelKind } from './ui/Survival';
 
 const isTouch = (() => {
   try {
@@ -32,6 +33,10 @@ export default function App() {
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [quality, setQuality] = useState<Quality>(qualityStore.get());
   const [hint, setHint] = useState(true);
+  const [panel, setPanel] = useState<PanelKind>(null);
+  const [toasts, setToasts] = useState<{ id: number; text: string; tone: string }[]>([]);
+  const [death, setDeath] = useState<{ cause: string; day: number } | null>(null);
+  const toastId = useRef(0);
 
   useEffect(() => {
     let eng: Engine | null = null;
@@ -42,6 +47,16 @@ export default function App() {
         eng = new Engine(host.current);
         eng.onHud = setHud;
         eng.onSaved = () => setToast((n) => n + 1);
+        eng.onToast = (text, tone = 'info') => {
+          const id = ++toastId.current;
+          setToasts((t) => [...t.slice(-2), { id, text, tone }]);
+          window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3200);
+        };
+        eng.onPanel = (p) => setPanel(p.kind === 'camp' ? 'camp' : p.kind === 'craft' ? 'craft' : 'body');
+        eng.onDeath = (cause, day) => {
+          setPanel(null);
+          setDeath({ cause, day });
+        };
         engine.current = eng;
         setReady(true);
       })
@@ -58,6 +73,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (mode !== 'play') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || death) return;
+      const k = e.key.toLowerCase();
+      const toggle = (p: PanelKind) => setPanel((cur) => (cur === p ? null : p));
+      if (k === 'b' || k === 'i' || k === 'tab') {
+        e.preventDefault();
+        toggle('bag');
+      } else if (k === 'c') toggle('craft');
+      else if (k === 'h') toggle('body');
+      else if (k === 'escape') setPanel(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, death]);
+
+  useEffect(() => {
     if (!hint || mode !== 'play') return;
     const t = window.setTimeout(() => setHint(false), 12000);
     return () => window.clearTimeout(t);
@@ -69,6 +101,8 @@ export default function App() {
     if (fresh) clearSave();
     eng.start(fresh ? null : readSave());
     setConfirmNew(false);
+    setPanel(null);
+    setDeath(null);
     setMode('play');
     setHint(true);
   };
@@ -76,6 +110,8 @@ export default function App() {
   const backToTitle = () => {
     engine.current?.stop();
     setSettings(false);
+    setPanel(null);
+    setDeath(null);
     setSave(readSave());
     setMode('title');
   };
@@ -89,7 +125,7 @@ export default function App() {
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-b from-black/70 via-black/30 to-black/80 px-6 text-center">
           <div className="text-[13px] tracking-[0.4em] text-[#c9b48a]">DUSKFALL 3D</div>
           <h1 className="mt-2 text-5xl font-black tracking-wider text-[#f1e6cc] drop-shadow-[0_4px_12px_rgba(0,0,0,0.8)] max-sm:text-4xl">暮色餘生</h1>
-          <p className="mt-3 max-w-md text-sm text-[#d8cfbd]/90">小鎮在中間，松林荒野圍在外圈。白天搜刮、晚上守住屋子，撐過殭屍出沒的每一夜。</p>
+          <p className="mt-3 max-w-md text-sm text-[#d8cfbd]/90">小鎮在中間，松林荒野圍在外圈。在荒野採集、在小鎮搜刮，顧好飢餓、口渴、理智和傷口，撐過每一夜。</p>
           {error ? (
             <p className="mt-8 text-[#ff9a8a]">{error}</p>
           ) : !ready ? (
@@ -130,7 +166,7 @@ export default function App() {
               </button>
             </div>
           )}
-          <div className="absolute bottom-4 text-[11px] text-white/45">第一階段試玩版：地圖、角色、操作、晝夜、存檔 · 版本 {buildId}</div>
+          <div className="absolute bottom-4 text-[11px] text-white/45">第二階段試玩版：生存數值、14 部位傷勢、採集搜刮、合成、營火料理 · 版本 {buildId}</div>
         </div>
       )}
 
@@ -147,6 +183,8 @@ export default function App() {
             <div data-testid="place" className="mt-0.5 text-xs text-[#d8cfbd]/85">
               📍 {hud.place}
             </div>
+            <Vitals hud={hud} />
+            <StatusChips hud={hud} />
           </div>
 
           <button
@@ -160,29 +198,120 @@ export default function App() {
           </button>
 
           {toast > 0 && (
-            <div key={toast} className="toast panel pointer-events-none absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-full px-4 py-1.5 text-xs">
-              💾 已自動存檔
+            <div key={toast} className="toast panel pointer-events-none absolute right-16 top-4 z-20 rounded-full px-3 py-1.5 text-xs" style={{ marginTop: 'env(safe-area-inset-top)' }}>
+              💾 已存檔
             </div>
           )}
 
+          <div className="pointer-events-none absolute left-1/2 top-3 z-20 flex w-[min(92%,420px)] -translate-x-1/2 flex-col items-center gap-1.5 max-sm:top-auto max-sm:bottom-[190px]" style={{ marginTop: 'env(safe-area-inset-top)' }}>
+            {toasts.map((t) => (
+              <div
+                key={t.id}
+                data-testid="toast"
+                className={`toast-long panel rounded-2xl px-3.5 py-1.5 text-center text-xs font-bold ${t.tone === 'bad' ? 'text-[#ffb3a3]' : t.tone === 'good' ? 'text-[#c8eab0]' : ''}`}
+              >
+                {t.text}
+              </div>
+            ))}
+          </div>
+
+          {hud.busy && (
+            <div className="pointer-events-none absolute left-1/2 top-[58%] z-20 w-44 -translate-x-1/2 text-center">
+              <div className="mb-1 text-xs font-bold drop-shadow">{hud.busy.label}…</div>
+              <div className="h-2 overflow-hidden rounded-full bg-black/50">
+                <div data-testid="busy-bar" className="h-full rounded-full bg-[#e9d29a]" style={{ width: `${hud.busy.p * 100}%` }} />
+              </div>
+            </div>
+          )}
+
+          <div className="absolute right-3 top-16 z-20 flex flex-col gap-2 max-sm:top-[64px]" style={{ marginTop: 'env(safe-area-inset-top)' }}>
+            {(
+              [
+                ['bag', '🎒', '背包', 'B'],
+                ['craft', '🔨', '合成', 'C'],
+                ['body', '🩺', '身體', 'H'],
+              ] as const
+            ).map(([k, icon, label, key]) => (
+              <button
+                key={k}
+                data-testid={`open-${k}`}
+                className={`panel relative h-12 w-12 rounded-2xl text-xl ${panel === k ? 'ring-2 ring-[#c9a35a]' : ''}`}
+                onClick={() => setPanel((p) => (p === k ? null : k))}
+                aria-label={label}
+              >
+                {icon}
+                <div className="text-[9px] leading-none">
+                  {label}
+                  {!isTouch && ` ${key}`}
+                </div>
+                {k === 'body' && hud.statuses.some((x) => x.id === 'bleed' || x.id === 'infect') && (
+                  <span className="absolute -right-1 -top-1 h-3.5 w-3.5 animate-pulse rounded-full bg-[#e0503a]" />
+                )}
+              </button>
+            ))}
+            {(hud.camp.fire || hud.camp.pot) && (
+              <button data-testid="open-camp" className={`panel h-12 w-12 rounded-2xl text-xl ${panel === 'camp' ? 'ring-2 ring-[#c9a35a]' : ''}`} onClick={() => setPanel((p) => (p === 'camp' ? null : 'camp'))}>
+                🔥<div className="text-[9px] leading-none">營地</div>
+              </button>
+            )}
+          </div>
+
           {isTouch && <Joystick onMove={(x, y) => engine.current && (engine.current.joy = { x, y })} />}
 
-          {hud.door && (
+          {hud.action && !panel && (
             <button
-              data-testid="door-btn"
-              className="absolute bottom-8 right-6 z-20 h-20 w-20 rounded-full border-2 border-[#f1e6cc]/70 bg-[#7a5432]/85 text-base font-black shadow-xl"
+              data-testid="action-btn"
+              className={`absolute bottom-8 right-6 z-20 flex h-24 w-24 flex-col items-center justify-center rounded-full border-2 px-1 text-center shadow-xl ${
+                hud.action.enabled ? 'border-[#f1e6cc]/70 bg-[#7a5432]/88' : 'border-white/25 bg-[#3a3632]/85 text-white/70'
+              }`}
               style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
-              onClick={() => engine.current?.interact()}
+              onClick={() => engine.current?.pressAction()}
             >
-              🚪
-              <div className="text-sm">{hud.door.label}</div>
-              {!isTouch && <div className="text-[10px] opacity-70">F 鍵</div>}
+              <span className="text-2xl leading-none">{hud.action.icon}</span>
+              <span data-testid="action-label" className="mt-0.5 text-[11px] font-black leading-tight">
+                {hud.action.label}
+              </span>
+              {!isTouch && <span className="text-[9px] opacity-70">F 鍵</span>}
             </button>
           )}
 
+          {panel === 'bag' && engine.current && <BagPanel hud={hud} engine={engine.current} onClose={() => setPanel(null)} />}
+          {panel === 'craft' && engine.current && <CraftPanel hud={hud} engine={engine.current} onClose={() => setPanel(null)} />}
+          {panel === 'body' && engine.current && <BodyPanel hud={hud} engine={engine.current} onClose={() => setPanel(null)} />}
+          {panel === 'camp' && engine.current && <CampPanel hud={hud} engine={engine.current} onClose={() => setPanel(null)} />}
+
+          {hud.sleeping && (
+            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-b from-[#05060c]/80 to-[#0a0a18]/92 text-center">
+              <div className="text-4xl">💤</div>
+              <div className="mt-2 text-lg font-black">睡覺中…</div>
+              <div className="mt-1 text-xs text-white/60">時間過得比較快 · 精力 {Math.round(hud.surv.energy)}</div>
+              <button data-testid="wake-btn" className="mt-6 rounded-2xl bg-white/15 px-6 py-3 font-bold" onClick={() => engine.current?.wake('醒過來了')}>
+                起床
+              </button>
+            </div>
+          )}
+
+          {death && (
+            <div data-testid="death-screen" className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/80 px-6 text-center">
+              <div className="text-sm tracking-[0.3em] text-[#c9b48a]">你倒下了</div>
+              <div className="mt-2 text-3xl font-black text-[#f1e6cc]">撐了 {death.day} 天</div>
+              <div className="mt-2 text-sm text-[#ffb3a3]">原因：{death.cause}</div>
+              <div className="mt-8 flex w-64 flex-col gap-3">
+                <button data-testid="death-restart" className="rounded-2xl bg-[#c9a35a] py-3 text-lg font-black text-[#20180e]" onClick={() => startGame(true)}>
+                  重新開始
+                </button>
+                <button className="rounded-2xl bg-white/15 py-2.5 text-sm" onClick={backToTitle}>
+                  回到標題
+                </button>
+              </div>
+            </div>
+          )}
+
           {hint && (
-            <div className="panel pointer-events-none absolute bottom-6 left-1/2 z-10 max-w-[92%] -translate-x-1/2 rounded-2xl px-4 py-2 text-center text-xs leading-relaxed max-sm:bottom-auto max-sm:top-24">
-              {isTouch ? '左下按住拖動移動，推到底會跑 · 右邊拖曳轉視角 · 兩指縮放 · 靠近門會出現開門鈕' : 'WASD 移動 · Shift 跑 · Q/E 或滑鼠拖曳轉視角 · 滾輪縮放 · 靠近門按 F 開關'}
+            <div className="panel pointer-events-none absolute bottom-6 left-1/2 z-10 max-w-[92%] -translate-x-1/2 rounded-2xl px-4 py-2 text-center text-xs leading-relaxed max-sm:bottom-auto max-sm:top-[236px]">
+              {isTouch
+                ? '左下按住拖動移動，推到底會跑 · 拖曳畫面轉視角 · 靠近東西右下會出現動作鈕 · 右上是背包、合成、身體'
+                : 'WASD 移動 · Shift 跑 · Q/E 或拖曳轉視角 · 靠近東西按 F 採集、搜刮、開門 · B 背包 · C 合成 · H 身體'}
             </div>
           )}
 

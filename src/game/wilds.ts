@@ -7,21 +7,99 @@ import { barkTexture, needleTexture, rockTexture } from './textures';
 
 // 荒野：哥德風松樹、枯樹、石頭、莓果叢、草叢（全部 instanced，手機也跑得動）
 
+export type NodeKind = 'tree' | 'deadtree' | 'rock' | 'bush' | 'grass' | 'sapling' | 'flint' | 'flower' | 'mushroom';
+
 export interface ResourceNode {
-  kind: 'tree' | 'deadtree' | 'rock' | 'bush' | 'grass' | 'sapling';
+  kind: NodeKind;
   x: number;
   z: number;
   scale: number;
+  /** 在 gather 清單裡的編號（存檔用）*/
+  id: number;
+  /** 0 = 採光了（樹變樹樁、草不見），1 = 完整 */
+  vis: number;
+  /** 這個節點畫在哪些 instanced mesh 的第幾個 */
+  refs: { mesh: THREE.InstancedMesh; i: number; role: 'trunk' | 'crown' | 'part' | 'fruit' }[];
 }
 
 export interface Wilds {
   nodes: ResourceNode[];
+  /** 全部可以採集的東西，依 id 排 */
+  gather: ResourceNode[];
   /** 擋住鏡頭的樹會縮矮（跟房子切開一樣）*/
   treeLayers: { mesh: THREE.InstancedMesh; list: ResourceNode[] }[];
   treeCut: Map<THREE.InstancedMesh, Float32Array>;
   grass: THREE.InstancedMesh;
   grassMax: number;
+  grid: Map<string, ResourceNode[]>;
 }
+
+const CELL = 6;
+const cellKey = (x: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
+
+/** 找玩家附近最近、還可以採的節點 */
+export function nearestNode(w: Wilds, x: number, z: number, maxR: number, ok: (n: ResourceNode) => boolean): ResourceNode | null {
+  let best: ResourceNode | null = null;
+  let bd = maxR * maxR;
+  const cx = Math.floor(x / CELL);
+  const cz = Math.floor(z / CELL);
+  for (let i = -1; i <= 1; i++)
+    for (let j = -1; j <= 1; j++) {
+      const list = w.grid.get(`${cx + i},${cz + j}`);
+      if (!list) continue;
+      for (const n of list) {
+        const d = (n.x - x) ** 2 + (n.z - z) ** 2;
+        if (d < bd && ok(n)) {
+          bd = d;
+          best = n;
+        }
+      }
+    }
+  return best;
+}
+
+const tmpM = new THREE.Object3D();
+function nodeMatrix(n: ResourceNode, role: string, sy: number, mesh: THREE.InstancedMesh, i: number, base?: { x: number; z: number }) {
+  const px = base ? base.x : n.x;
+  const pz = base ? base.z : n.z;
+  tmpM.position.set(px, 0, pz);
+  tmpM.rotation.set(0, (px * 13.1 + pz * 7.7) % (Math.PI * 2), 0);
+  let s = n.scale;
+  let y = sy;
+  if (n.vis < 1) {
+    if (n.kind === 'tree' || n.kind === 'deadtree') {
+      if (role === 'crown') s = 0;
+      else y *= n.kind === 'tree' ? 0.12 : 0.18;
+    } else if (n.kind === 'rock') {
+      s *= 0.35 + n.vis * 0.65;
+    } else if (n.kind === 'sapling') {
+      s *= n.vis > 0 ? 1 : 0.35;
+    } else if (n.kind === 'bush') {
+      if (role === 'fruit') s = 0;
+    } else {
+      s = 0;
+    }
+  }
+  tmpM.scale.set(s, s * y, s);
+  tmpM.updateMatrix();
+  mesh.setMatrixAt(i, tmpM.matrix);
+}
+
+/** 採集後更新外觀 */
+export function refreshNode(w: Wilds, n: ResourceNode) {
+  const cutLayer = w.treeLayers.find((l) => n.refs.some((r) => r.mesh === l.mesh));
+  for (const r of n.refs) {
+    let sy = 1;
+    if (cutLayer) {
+      const cut = w.treeCut.get(r.mesh);
+      if (cut) sy = 1 - cut[r.i] * 0.82;
+    }
+    const fruit = r.role === 'fruit' ? fruitPos.get(r.mesh)?.[r.i] : undefined;
+    nodeMatrix(n, r.role, sy, r.mesh, r.i, fruit);
+    r.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+const fruitPos = new Map<THREE.InstancedMesh, { x: number; z: number }[]>();
 
 function inTownLot(x: number, z: number, pad: number) {
   for (const h of HOUSES) {
@@ -155,7 +233,7 @@ export function buildWilds(scene: THREE.Scene, col: CollisionWorld): Wilds {
       const scale = scaleMin + rnd() * (scaleMax - scaleMin);
       if (!free(p.x, p.z, radius * scale)) continue;
       taken.push({ x: p.x, z: p.z, r: radius * scale });
-      nodes.push({ kind, x: p.x, z: p.z, scale });
+      nodes.push({ kind, x: p.x, z: p.z, scale, id: -1, vis: 1, refs: [] });
       if (collide > 0 && Math.max(Math.abs(p.x), Math.abs(p.z)) < WORLD_HALF + 2) col.addCircle({ x: p.x, z: p.z, r: collide * scale });
     }
   };
@@ -169,21 +247,42 @@ export function buildWilds(scene: THREE.Scene, col: CollisionWorld): Wilds {
   add('bush', 170, 0.9, true, 0.7, 1.2, 0);
   add('bush', 20, 0.9, false, 0.6, 1.0, 0);
   add('sapling', 120, 0.5, true, 0.7, 1.1, 0);
+  add('flint', 170, 0.4, true, 0.8, 1.2, 0);
+  add('flint', 14, 0.4, false, 0.8, 1.1, 0);
+  add('flower', 230, 0.5, true, 0.8, 1.2, 0);
+  // 松林菇長在松樹旁邊
+  const pines = nodes.filter((n) => n.kind === 'tree');
+  for (let i = 0; i < 170; i++) {
+    const t = pines[Math.floor(rnd() * pines.length)];
+    const a = rnd() * Math.PI * 2;
+    const x = t.x + Math.cos(a) * (0.9 + rnd() * 0.6) * t.scale;
+    const z = t.z + Math.sin(a) * (0.9 + rnd() * 0.6) * t.scale;
+    if (Math.max(Math.abs(x), Math.abs(z)) > WORLD_HALF - 1 || col.blocked(x, z, 0.2)) continue;
+    nodes.push({ kind: 'mushroom', x, z, scale: 0.8 + rnd() * 0.5, id: -1, vis: 1, refs: [] });
+  }
 
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
-  const make = (geo: THREE.BufferGeometry, mat: THREE.Material, list: ResourceNode[], scaleY = 1, tint?: (c: THREE.Color, n: ResourceNode) => void, shadows = true) => {
+  const make = (
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    list: ResourceNode[],
+    role: 'trunk' | 'crown' | 'part' | 'fruit' = 'part',
+    tint?: (c: THREE.Color, n: ResourceNode) => void,
+    shadows = true,
+  ) => {
     const im = new THREE.InstancedMesh(geo, mat, Math.max(1, list.length));
     list.forEach((n, i) => {
       dummy.position.set(n.x, 0, n.z);
       dummy.rotation.set(0, (n.x * 13.1 + n.z * 7.7) % (Math.PI * 2), 0);
-      dummy.scale.set(n.scale, n.scale * scaleY, n.scale);
+      dummy.scale.set(n.scale, n.scale, n.scale);
       dummy.updateMatrix();
       im.setMatrixAt(i, dummy.matrix);
       if (tint) {
         tint(color, n);
         im.setColorAt(i, color);
       }
+      n.refs.push({ mesh: im, i, role });
     });
     im.count = list.length;
     im.castShadow = shadows;
@@ -197,11 +296,11 @@ export function buildWilds(scene: THREE.Scene, col: CollisionWorld): Wilds {
   const { trunk, crown } = pineGeometry();
   const barkMat = new THREE.MeshStandardMaterial({ map: barkTexture(), roughness: 1 });
   const needleMat = new THREE.MeshStandardMaterial({ map: needleTexture(), roughness: 1, flatShading: true });
-  const trunkMesh = make(trunk, barkMat, trees);
-  const crownMesh = make(crown, needleMat, trees, 1, (c, n) => c.setHSL(0.36 + ((n.x * 0.37) % 0.05), 0.25, 0.5 + ((n.z * 0.13) % 0.15)));
+  const trunkMesh = make(trunk, barkMat, trees, 'trunk');
+  const crownMesh = make(crown, needleMat, trees, 'crown', (c, n) => c.setHSL(0.36 + ((n.x * 0.37) % 0.05), 0.25, 0.5 + ((n.z * 0.13) % 0.15)));
 
   const dead = nodes.filter((n) => n.kind === 'deadtree');
-  const deadMesh = make(deadTreeGeometry(), new THREE.MeshStandardMaterial({ color: 0x3b2e24, roughness: 1, flatShading: true }), dead);
+  const deadMesh = make(deadTreeGeometry(), new THREE.MeshStandardMaterial({ color: 0x3b2e24, roughness: 1, flatShading: true }), dead, 'trunk');
 
   const rockGeo = new THREE.IcosahedronGeometry(1, 0);
   const rp = rockGeo.attributes.position as THREE.BufferAttribute;
@@ -210,26 +309,63 @@ export function buildWilds(scene: THREE.Scene, col: CollisionWorld): Wilds {
     rp.setY(i, y > 0 ? y * 0.7 : y * 0.25);
   }
   rockGeo.computeVertexNormals();
-  make(rockGeo, new THREE.MeshStandardMaterial({ map: rockTexture(), roughness: 1, flatShading: true }), nodes.filter((n) => n.kind === 'rock'), 1, (c, n) => c.setScalar(0.75 + ((n.x * 0.71) % 0.3)));
+  make(rockGeo, new THREE.MeshStandardMaterial({ map: rockTexture(), roughness: 1, flatShading: true }), nodes.filter((n) => n.kind === 'rock'), 'part', (c, n) => c.setScalar(0.75 + ((n.x * 0.71) % 0.3)));
 
   const bushes = nodes.filter((n) => n.kind === 'bush');
-  make(bushGeometry(), new THREE.MeshStandardMaterial({ color: 0x2f4a2a, roughness: 1, flatShading: true }), bushes, 1, (c, n) => c.setHSL(0.3 + ((n.z * 0.11) % 0.06), 0.35, 0.28));
-  // 莓果（第二階段可以摘）
-  const berryList: ResourceNode[] = [];
-  bushes.forEach((b, i) => {
-    if (i % 2) return;
-    for (let k = 0; k < 6; k++) {
-      const a = k * 1.05 + i;
-      berryList.push({ kind: 'bush', x: b.x + Math.cos(a) * 0.55 * b.scale, z: b.z + Math.sin(a) * 0.55 * b.scale, scale: b.scale });
+  make(bushGeometry(), new THREE.MeshStandardMaterial({ color: 0x2f4a2a, roughness: 1, flatShading: true }), bushes, 'part', (c, n) => c.setHSL(0.3 + ((n.z * 0.11) % 0.06), 0.35, 0.28));
+  // 莓果：每叢 5 顆，摘了就不見，過幾天長回來
+  const berryGeo = new THREE.SphereGeometry(0.075, 6, 5);
+  berryGeo.translate(0, 0.55, 0);
+  const berryCount = bushes.length * 5;
+  const berryMesh = new THREE.InstancedMesh(berryGeo, new THREE.MeshStandardMaterial({ color: 0xa3263a, roughness: 0.5 }), berryCount);
+  const bpos: { x: number; z: number }[] = [];
+  bushes.forEach((b, bi) => {
+    for (let k = 0; k < 5; k++) {
+      const a = k * 1.25 + bi;
+      const p = { x: b.x + Math.cos(a) * 0.55 * b.scale, z: b.z + Math.sin(a) * 0.55 * b.scale };
+      const i = bi * 5 + k;
+      bpos[i] = p;
+      dummy.position.set(p.x, 0, p.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(b.scale);
+      dummy.updateMatrix();
+      berryMesh.setMatrixAt(i, dummy.matrix);
+      b.refs.push({ mesh: berryMesh, i, role: 'fruit' });
     }
   });
-  const berryGeo = new THREE.SphereGeometry(0.07, 6, 5);
-  berryGeo.translate(0, 0.55, 0);
-  make(berryGeo, new THREE.MeshStandardMaterial({ color: 0xa3263a, roughness: 0.5 }), berryList, 1, undefined, false);
+  fruitPos.set(berryMesh, bpos);
+  berryMesh.computeBoundingSphere();
+  scene.add(berryMesh);
 
   const sapGeo = new THREE.ConeGeometry(0.35, 1.2, 6);
   sapGeo.translate(0, 0.6, 0);
   make(sapGeo, new THREE.MeshStandardMaterial({ color: 0x4a5a2a, roughness: 1, flatShading: true }), nodes.filter((n) => n.kind === 'sapling'));
+
+  // 燧石：地上的小碎石片
+  const flintGeo = new THREE.TetrahedronGeometry(0.16, 0);
+  flintGeo.translate(0, 0.07, 0);
+  make(flintGeo, new THREE.MeshStandardMaterial({ color: 0x5d6b7a, roughness: 0.4, metalness: 0.1, flatShading: true }), nodes.filter((n) => n.kind === 'flint'), 'part', undefined, false);
+
+  // 暮光花：細莖＋黃色花瓣
+  const stem = new THREE.CylinderGeometry(0.012, 0.015, 0.35, 4);
+  stem.translate(0, 0.175, 0);
+  const petal = new THREE.CircleGeometry(0.1, 6);
+  petal.rotateX(-Math.PI / 2 + 0.3);
+  petal.translate(0, 0.36, 0);
+  const center = new THREE.SphereGeometry(0.035, 6, 4);
+  center.translate(0, 0.37, 0);
+  const flowerGeo = mergeGeometries([stem.toNonIndexed(), petal.toNonIndexed(), center.toNonIndexed()]);
+  const flowers = nodes.filter((n) => n.kind === 'flower');
+  make(flowerGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide, emissive: 0x332a00 }), flowers, 'part', (c, n) => c.setHSL(0.12 + ((n.x * 0.07) % 0.05), 0.85, 0.55), false);
+
+  // 松林菇：白梗紅傘
+  const mStem = new THREE.CylinderGeometry(0.035, 0.045, 0.14, 6);
+  mStem.translate(0, 0.07, 0);
+  const cap = new THREE.SphereGeometry(0.11, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2);
+  cap.scale(1, 0.6, 1);
+  cap.translate(0, 0.13, 0);
+  const mushGeo = mergeGeometries([mStem.toNonIndexed(), cap.toNonIndexed()]);
+  make(mushGeo, new THREE.MeshStandardMaterial({ color: 0xb8553a, roughness: 0.7 }), nodes.filter((n) => n.kind === 'mushroom'), 'part', (c, n) => c.setHSL(0.03 + ((n.z * 0.03) % 0.04), 0.55, 0.45), false);
 
   // 草叢（交叉的兩片）
   const g1 = new THREE.PlaneGeometry(0.9, 0.7);
@@ -242,9 +378,9 @@ export function buildWilds(scene: THREE.Scene, col: CollisionWorld): Wilds {
   for (let i = 0; i < 2600; i++) {
     const p = pick(i % 5 !== 0);
     if (!p) continue;
-    grassList.push({ kind: 'grass', x: p.x, z: p.z, scale: 0.7 + rnd() * 0.7 });
+    grassList.push({ kind: 'grass', x: p.x, z: p.z, scale: 0.7 + rnd() * 0.7, id: -1, vis: 1, refs: [] });
   }
-  const grass = make(grassGeo, grassMat, grassList, 1, undefined, false);
+  const grass = make(grassGeo, grassMat, grassList, 'part', undefined, false);
   const treeLayers = [
     { mesh: trunkMesh, list: trees },
     { mesh: crownMesh, list: trees },
@@ -252,10 +388,22 @@ export function buildWilds(scene: THREE.Scene, col: CollisionWorld): Wilds {
   ];
   const treeCut = new Map<THREE.InstancedMesh, Float32Array>();
   treeLayers.forEach((l) => treeCut.set(l.mesh, new Float32Array(l.list.length)));
-  return { nodes, grass, grassMax: grassList.length, treeLayers, treeCut };
+
+  // 可以採集的清單（邊界密林不算）與空間索引
+  const gather: ResourceNode[] = [];
+  const grid = new Map<string, ResourceNode[]>();
+  for (const n of [...nodes, ...grassList]) {
+    if (Math.max(Math.abs(n.x), Math.abs(n.z)) > WORLD_HALF - 0.5) continue;
+    n.id = gather.length;
+    gather.push(n);
+    const k = cellKey(n.x, n.z);
+    let l = grid.get(k);
+    if (!l) grid.set(k, (l = []));
+    l.push(n);
+  }
+  return { nodes, gather, grass, grassMax: grassList.length, treeLayers, treeCut, grid };
 }
 
-const tmpObj = new THREE.Object3D();
 /** 擋在鏡頭和玩家中間的樹，縮成矮樹樁，玩家才看得到自己 */
 export function updateTreeCutaway(w: Wilds, camX: number, camZ: number, px: number, pz: number, dt: number) {
   const dx = px - camX;
@@ -280,12 +428,10 @@ export function updateTreeCutaway(w: Wilds, camX: number, camZ: number, px: numb
       if (cut[i] === target) continue;
       cut[i] += Math.sign(target - cut[i]) * Math.min(Math.abs(target - cut[i]), dt * 4);
       const sy = 1 - cut[i] * 0.82;
-      tmpObj.position.set(n.x, 0, n.z);
-      tmpObj.rotation.set(0, (n.x * 13.1 + n.z * 7.7) % (Math.PI * 2), 0);
-      tmpObj.scale.set(n.scale, n.scale * sy, n.scale);
-      tmpObj.updateMatrix();
-      layer.mesh.setMatrixAt(i, tmpObj.matrix);
+      const role = layer.mesh === w.treeLayers[1].mesh ? 'crown' : 'trunk';
+      nodeMatrix(n, role, sy, layer.mesh, i);
       dirty = true;
+      continue;
     }
     if (dirty) layer.mesh.instanceMatrix.needsUpdate = true;
   }

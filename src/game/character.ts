@@ -51,6 +51,10 @@ export class AnimatedCharacter {
     next.timeScale = timeScale;
     if (this.current === name) return;
     const prev = this.actions.get(this.current);
+    // 倒下、受擊只播一次，停在最後一格
+    const once = name === 'Death' || name === 'HitReact';
+    next.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
+    next.clampWhenFinished = once;
     next.reset().setEffectiveWeight(1).fadeIn(fade).play();
     if (prev) prev.fadeOut(fade);
     this.current = name;

@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { cloneProp, type ModelName } from './assets';
 import type { Box, CollisionWorld } from './collision';
 import { gableRoof, groundPlane, rotatedAabb, worldBox } from './geo';
-import { HOUSES, ROAD_HALF, TOWN_HALF, WALK_HALF, WALL_H, WORLD_HALF, type FurnitureSpec, type HouseSpec, type Side } from './layout';
+import { CARS, HOUSES, WATER_TOWER, ROAD_HALF, TOWN_HALF, WALK_HALF, WALL_H, WORLD_HALF, type FurnitureSpec, type HouseSpec, type Side } from './layout';
 import { mulberry32 } from './rng';
 import {
   asphaltTexture, brickTexture, dirtTexture, floorTexture, lawnTexture, roofTexture, sidewalkTexture, wildGroundTexture, woodSidingTexture,
@@ -451,16 +451,7 @@ function buildProps(scene: THREE.Scene, col: CollisionWorld): Lamp[] {
     }
   }
   // 廢棄車輛
-  const cars: [ModelName, number, number, number][] = [
-    ['car_pickup', 12, 1.8, Math.PI / 2 + 0.15],
-    ['car_sports', -26, -2, -Math.PI / 2 - 0.3],
-    ['car_truck', 2, 30, 0.08],
-    ['car_pickup_armored', -1.5, -27, Math.PI + 0.25],
-    ['car_sports', 47, 2.2, Math.PI / 2 - 0.4],
-    ['car_truck', -50, -1.6, -Math.PI / 2],
-    ['car_pickup', 24, 45, 0.6],
-  ];
-  for (const [m, x, z, r] of cars) placeProp(scene, col, m, x, z, r, { w: 2.3, d: 5.1 });
+  for (const c of CARS) placeProp(scene, col, c.model as ModelName, c.x, c.z, c.rot, { w: 2.3, d: 5.1 });
   // 鎮口檢查哨：路障、三角錐、塑膠拒馬
   const gates = [
     { x: TOWN_HALF - 2, z: 0, along: 'z' },
@@ -479,7 +470,7 @@ function buildProps(scene: THREE.Scene, col: CollisionWorld): Lamp[] {
     placeProp(scene, col, 'trafficcone_1', c.x + 1, c.z + 1, i, null);
   });
   placeProp(scene, col, 'townsign', TOWN_HALF + 6, 6.5, Math.PI / 2, { w: 6, d: 1 }, 0.9);
-  placeProp(scene, col, 'watertower', -46, -46, 0.3, { r: 1.5 });
+  placeProp(scene, col, 'watertower', WATER_TOWER.x, WATER_TOWER.z, 0.3, { r: 1.5 });
   placeProp(scene, col, 'container_green', 30, -33, 0.05, { w: 5.7, d: 2.6 });
   placeProp(scene, col, 'container_red', 27, 52, Math.PI / 2 - 0.1, { w: 5.7, d: 2.6 });
   placeProp(scene, col, 'wheels_stack', 26, 36, 0, { r: 0.6 });

@@ -41,3 +41,13 @@ canvas {
 .toast {
   animation: toastInOut 1.8s ease forwards;
 }
+
+@keyframes toastLong {
+  0% { opacity: 0; transform: translateY(-6px); }
+  8% { opacity: 1; transform: translateY(0); }
+  88% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.toast-long {
+  animation: toastLong 3.2s ease forwards;
+}
