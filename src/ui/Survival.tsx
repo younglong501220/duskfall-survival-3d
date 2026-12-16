@@ -7,7 +7,7 @@ import { RECIPES, ROAST, POT_INGREDIENTS, POT_RULES, STATION_LABEL, canCraft, ty
 import { FUEL_VALUE } from '../game/camp';
 import { INV_SLOTS, PART_IDS, PART_NAME, WOUND_NAME, canTreat, countItem, isBleeding, type PartId, type SurvivorState, type TreatAction } from '../game/survival';
 
-export type PanelKind = 'bag' | 'craft' | 'body' | 'camp' | null;
+export type PanelKind = 'bag' | 'craft' | 'body' | 'camp' | 'map' | null;
 
 // ---------- 數值條 ----------
 

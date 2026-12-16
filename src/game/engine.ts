@@ -1704,6 +1704,24 @@ export class Engine {
     this.changed();
   }
   debugSteps = 1;
+  /** 看全圖時暫停 */
+  paused = false;
+
+  /** 全圖用：玩家位置、搜過的地方、營地 */
+  mapSnapshot() {
+    return {
+      px: this.px,
+      pz: this.pz,
+      rot: this.prot,
+      searched: new Map([...this.containers.entries()].map(([id, items]) => [id, items.map((i) => i.id)])),
+      camp: this.camp.list.map((c) => ({ kind: c.kind, x: c.x, z: c.z, lit: c.kind === 'fire' && c.fuel > 0 })),
+    };
+  }
+  /** 全圖用：還採得到的荒野資源 */
+  mapNodes(kinds: string[]) {
+    if (!kinds.length) return [];
+    return this.wilds.gather.filter((n) => kinds.includes(n.kind) && this.nodeAvailable(n)).map((n) => ({ kind: n.kind, x: n.x, z: n.z }));
+  }
   debugSpawn(kind: Zombie['kind'], x: number, z: number) {
     this.addZombies([{ kind, x, z }]);
   }
@@ -1742,7 +1760,7 @@ export class Engine {
     this.last = now;
     if (document.hidden) return;
     // 測試用：慢的機器上一格多跑幾次，讓遊戲時間跟上真實時間
-    for (let i = 0; i < this.debugSteps; i++) this.update(dt);
+    if (!this.paused) for (let i = 0; i < this.debugSteps; i++) this.update(dt);
     this.renderer.render(this.scene, this.camera);
   };
 

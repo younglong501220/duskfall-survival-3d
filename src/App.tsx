@@ -6,6 +6,7 @@ import { clearSave, readSave, type SaveData } from './game/save';
 import { clockText } from './game/daynight';
 import { UpdateBanner, buildId } from './ui/UpdateBanner';
 import { Joystick } from './ui/Joystick';
+import { MapPanel } from './ui/MapPanel';
 import { BagPanel, BodyPanel, CampPanel, CraftPanel, StatusChips, Vitals, type PanelKind } from './ui/Survival';
 
 const isTouch = (() => {
@@ -83,6 +84,7 @@ export default function App() {
         toggle('bag');
       } else if (k === 'c') toggle('craft');
       else if (k === 'h') toggle('body');
+      else if (k === 'm') toggle('map');
       else if (k === 'escape') setPanel(null);
     };
     window.addEventListener('keydown', onKey);
@@ -235,6 +237,7 @@ export default function App() {
                 ['bag', '🎒', '背包', 'B'],
                 ['craft', '🔨', '合成', 'C'],
                 ['body', '🩺', '身體', 'H'],
+                ['map', '🗺️', '地圖', 'M'],
               ] as const
             ).map(([k, icon, label, key]) => (
               <button
@@ -361,6 +364,7 @@ export default function App() {
           {panel === 'bag' && engine.current && <BagPanel hud={hud} engine={engine.current} onClose={() => setPanel(null)} />}
           {panel === 'craft' && engine.current && <CraftPanel hud={hud} engine={engine.current} onClose={() => setPanel(null)} />}
           {panel === 'body' && engine.current && <BodyPanel hud={hud} engine={engine.current} onClose={() => setPanel(null)} />}
+          {panel === 'map' && engine.current && <MapPanel engine={engine.current} onClose={() => setPanel(null)} />}
           {panel === 'camp' && engine.current && <CampPanel hud={hud} engine={engine.current} onClose={() => setPanel(null)} />}
 
           {hud.sleeping && (
@@ -393,8 +397,8 @@ export default function App() {
           {hint && (
             <div className="panel pointer-events-none absolute bottom-6 left-1/2 z-10 max-w-[92%] -translate-x-1/2 rounded-2xl px-4 py-2 text-center text-xs leading-relaxed max-sm:bottom-auto max-sm:top-[236px]">
               {isTouch
-                ? '左下按住拖動移動，推到底會跑 · 右下紅色鈕攻擊 · 靠近東西會出現動作鈕 · 天黑記得開手電筒 · 跑步和槍聲會引來殭屍'
-                : 'WASD 移動 · Shift 跑 · 左鍵或 J 攻擊 · F 互動 · L 手電筒 · G 釘木板 · R 換彈 · B 背包 · C 合成 · H 身體'}
+                ? '左下按住拖動移動，推到底會跑 · 右下紅色鈕攻擊 · 靠近東西會出現動作鈕 · 天黑記得開手電筒 · 右上 🗺️ 看全圖'
+                : 'WASD 移動 · Shift 跑 · 左鍵或 J 攻擊 · F 互動 · L 手電筒 · G 釘木板 · R 換彈 · B 背包 · C 合成 · H 身體 · M 地圖'}
             </div>
           )}
 
