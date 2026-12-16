@@ -49,9 +49,9 @@ export function MapPanel({ engine, onClose }: { engine: Engine; onClose: () => v
 
   // 打開地圖時暫停
   useEffect(() => {
-    engine.paused = true;
+    engine.setPause('map', true);
     return () => {
-      engine.paused = false;
+      engine.setPause('map', false);
     };
   }, [engine]);
 

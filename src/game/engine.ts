@@ -3,7 +3,8 @@ import { AnimatedCharacter } from './character';
 import { CollisionWorld } from './collision';
 import { PHASE_LABEL, SECONDS_PER_HOUR, clockText, newSky, phaseOf, sampleSky } from './daynight';
 import { START_POS, WORLD_HALF, regionName } from './layout';
-import { QUALITY_SPECS, qualityStore, type Quality } from './quality';
+import { QUALITY_SPECS, QUALITY_OPTIONS, qualityStore, type Quality } from './quality';
+import { prefStore } from './prefs';
 import { mulberry32 } from './rng';
 import { readSave, writeSave, type SaveData } from './save';
 import { BOARD_HP, DOOR_HP, MAX_BOARDS, WIN_HP, buildTown, showBoards, updateDoors, type Door, type House, type Town, type Win } from './town';
@@ -293,6 +294,7 @@ export class Engine {
 
     this.zworld = this.makeZombieWorld();
     this.weather = new Weather(this.scene, this.rnd);
+    this.weather.density = QUALITY_SPECS[qualityStore.get()].particles;
     this.weather.onThunder = (d) => {
       if (this.playing) sound.sfx('thunder', d / 30);
     };
@@ -492,6 +494,7 @@ export class Engine {
       this.sunLight.shadow.map = null as unknown as THREE.WebGLRenderTarget;
     }
     this.wilds.grass.count = Math.floor(this.wilds.grassMax * s.particles);
+    if (this.weather) this.weather.density = s.particles;
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.isMesh && m.material) {
@@ -539,8 +542,9 @@ export class Engine {
     const p = this.drag.get(e.pointerId);
     if (!p) return;
     if (this.drag.size === 1) {
-      this.camYaw -= (e.clientX - p.x) * 0.008;
-      this.camPitch = Math.min(1.25, Math.max(0.55, this.camPitch + (e.clientY - p.y) * 0.004));
+      const k = prefStore.prefs.camSens;
+      this.camYaw -= (e.clientX - p.x) * 0.008 * k;
+      this.camPitch = Math.min(1.25, Math.max(0.55, this.camPitch + (e.clientY - p.y) * 0.004 * k));
     }
     p.x = e.clientX;
     p.y = e.clientY;
@@ -1753,15 +1757,18 @@ export class Engine {
     this.changed();
   }
   debugSteps = 1;
-  /** 看全圖時暫停 */
-  private _paused = false;
-  /** 看地圖時暫停：遊戲和聲音都停 */
+  /** 暫停的原因（看地圖、說明、設定、切到別的 App）；有任何一個就暫停，遊戲和聲音都停 */
+  private pauseWhy = new Set<string>();
   get paused() {
-    return this._paused;
+    return this.pauseWhy.size > 0;
   }
   set paused(v: boolean) {
-    this._paused = v;
-    sound.setPaused(v);
+    this.setPause('manual', v);
+  }
+  setPause(why: string, on: boolean) {
+    if (on) this.pauseWhy.add(why);
+    else this.pauseWhy.delete(why);
+    sound.setPaused(this.pauseWhy.size > 0);
   }
   debugWeather(k: WeatherKind) {
     this.weather.set(k, true);
@@ -1831,13 +1838,47 @@ export class Engine {
   private loop = (now: number) => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, (now - this.last) / 1000);
+    const raw = (now - this.last) / 1000;
+    const dt = Math.min(0.05, raw);
     this.last = now;
     if (document.hidden) return;
+    this.watchFps(raw);
     // 測試用：慢的機器上一格多跑幾次，讓遊戲時間跟上真實時間
     if (!this.paused) for (let i = 0; i < this.debugSteps; i++) this.update(dt);
     this.renderer.render(this.scene, this.camera);
   };
+
+  /** 太卡就自動降一級畫質（玩家自己選過畫質就不動） */
+  private fps = { t: 0, n: 0, slow: 0, warm: 0 };
+  /** 最近一次量到的每秒格數（測試和設定畫面用） */
+  lastFps = 0;
+  private watchFps(raw: number) {
+    const f = this.fps;
+    if (!this.playing || this.paused || this.sleep || raw > 0.5) {
+      f.t = f.n = 0;
+      f.warm = 0;
+      return;
+    }
+    // 剛開始玩的前 6 秒在編譯著色器，不算
+    if (f.warm < 6) {
+      f.warm += raw;
+      return;
+    }
+    f.t += raw;
+    f.n++;
+    if (f.t < 5) return;
+    this.lastFps = f.n / f.t;
+    f.slow = this.lastFps < 24 ? f.slow + 1 : 0;
+    f.t = f.n = 0;
+    if (f.slow >= 2) {
+      f.slow = 0;
+      const q = qualityStore.stepDown();
+      if (q) {
+        const label = QUALITY_OPTIONS.find((o) => o.id === q)?.label ?? q;
+        this.toast(`畫面有點卡，自動把畫質調成「${label.replace(/^\S+\s/, '')}」，可以在 ⚙️ 設定改回來`, 'info');
+      }
+    }
+  }
 
   private update(dt: number) {
     this.clockT += dt;

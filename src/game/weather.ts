@@ -52,6 +52,10 @@ export class Weather {
   private pos: Float32Array;
   private readonly N = 1400;
   private readonly R = 22; // 雨下在主角四周多大範圍
+  /** 畫質：雨點要畫幾成 */
+  set density(v: number) {
+    this.drops.geometry.setDrawRange(0, Math.max(100, Math.floor(this.N * v)) * 2);
+  }
 
   constructor(scene: THREE.Scene, private rnd: () => number) {
     const g = new THREE.BufferGeometry();

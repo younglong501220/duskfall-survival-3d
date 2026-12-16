@@ -16,7 +16,7 @@ function Bar({ icon, label, v, color, testid }: { icon: string; label: string; v
   return (
     <div className="flex items-center gap-1.5" title={label}>
       <span className="w-4 text-center text-[13px]">{icon}</span>
-      <div className="h-2 w-[84px] overflow-hidden rounded-full bg-white/15 max-sm:w-[64px]">
+      <div className="h-2 w-[84px] overflow-hidden rounded-full bg-white/15 max-sm:w-[64px] short:h-1.5 short:w-[52px]">
         <div data-testid={testid} className={`h-full rounded-full ${low ? 'animate-pulse' : ''}`} style={{ width: `${Math.max(0, Math.min(100, v))}%`, background: color }} />
       </div>
       <span className={`w-6 text-right font-mono text-[10px] ${low ? 'text-[#ff9a8a]' : 'text-white/70'}`}>{Math.round(v)}</span>
@@ -27,7 +27,7 @@ function Bar({ icon, label, v, color, testid }: { icon: string; label: string; v
 export function Vitals({ hud }: { hud: HudState }) {
   const s = hud.surv;
   return (
-    <div className="mt-1.5 flex flex-col gap-1">
+    <div className="mt-1.5 flex flex-col gap-1 short:mt-1 short:grid short:grid-cols-2 short:gap-x-3 short:gap-y-0.5">
       <Bar icon="❤️" label="生命" v={s.health} color="#d0503c" testid="bar-health" />
       <Bar icon="🍖" label="飽食" v={s.food} color="#d39a48" testid="bar-food" />
       <Bar icon="💧" label="水分" v={s.water} color="#4a9ad8" testid="bar-water" />

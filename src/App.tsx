@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { loadAll } from './game/assets';
 import { Engine, type HudState } from './game/engine';
 import { QUALITY_OPTIONS, qualityStore, type Quality } from './game/quality';
+import { prefStore, type Prefs } from './game/prefs';
 import { clearSave, readSave, type SaveData } from './game/save';
 import { clockText } from './game/daynight';
 import { UpdateBanner, buildId } from './ui/UpdateBanner';
@@ -18,6 +19,8 @@ const isTouch = (() => {
     return false;
   }
 })();
+
+const APP_VERSION: string = import.meta.env.VITE_APP_VERSION ?? '1.0.0';
 
 const PHASE_ICON: Record<string, string> = { dawn: '🌅', day: '☀️', dusk: '🌇', night: '🌙' };
 
@@ -48,17 +51,33 @@ export default function App() {
       off();
     };
   }, []);
-  // 說明視窗開著時遊戲暫停
+  const [prefs, setPrefs] = useState<Prefs>(prefStore.prefs);
+  useEffect(() => prefStore.subscribe(setPrefs), []);
+  const [isFull, setIsFull] = useState(false);
+  useEffect(() => {
+    const on = () => setIsFull(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', on);
+    return () => document.removeEventListener('fullscreenchange', on);
+  }, []);
+  // 切到別的 App、接電話：回來時先暫停，點一下才繼續
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    if (mode !== 'play') return;
+    const onVis = () => {
+      if (document.hidden) setAway(true);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [mode]);
+  // 說明、設定開著，或剛切回來時，遊戲暫停
   useEffect(() => {
     const eng = engine.current;
-    if (!eng || mode !== 'play') return;
-    if (help) {
-      eng.paused = true;
-      return () => {
-        eng.paused = false;
-      };
-    }
-  }, [help, mode]);
+    if (!eng) return;
+    const play = mode === 'play' && !death;
+    eng.setPause('help', play && help);
+    eng.setPause('settings', play && settings);
+    eng.setPause('away', play && away);
+  }, [help, settings, away, mode, death]);
 
   useEffect(() => {
     let eng: Engine | null = null;
@@ -133,6 +152,7 @@ export default function App() {
     setPanel(null);
     setDeath(null);
     setMode('play');
+    setAway(false);
     setHint(true);
     // 第一次開新遊戲，自動打開說明
     if (fresh) {
@@ -159,7 +179,7 @@ export default function App() {
   return (
     <div className="relative h-full w-full overflow-hidden">
       <div ref={host} className="absolute inset-0" />
-      <UpdateBanner />
+      <UpdateBanner onUpdate={() => engine.current?.save()} />
 
       {mode === 'title' && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-b from-black/70 via-black/30 to-black/80 px-6 text-center">
@@ -209,15 +229,15 @@ export default function App() {
               </button>
             </div>
           )}
-          <div className="absolute bottom-4 text-[11px] text-white/45">第四階段試玩版：音樂與音效、天氣、遊戲說明 · 版本 {buildId}</div>
+          <div className="absolute bottom-4 text-[11px] text-white/45">版本 {APP_VERSION}（{buildId}）</div>
         </div>
       )}
 
       {mode === 'play' && hud && (
         <>
-          <div className="panel pointer-events-none absolute left-3 top-3 z-20 rounded-2xl px-4 py-2.5" style={{ marginTop: 'env(safe-area-inset-top)' }}>
+          <div className="panel pointer-events-none absolute left-3 top-3 z-20 rounded-2xl px-4 py-2.5 short:left-2 short:top-2 short:px-3 short:py-1.5" style={{ marginTop: 'env(safe-area-inset-top)' }}>
             <div className="flex items-baseline gap-2">
-              <span className="text-lg font-black">第 {hud.day} 天</span>
+              <span className="text-lg font-black short:text-base">第 {hud.day} 天</span>
               <span className="font-mono text-base">{hud.clock}</span>
               <span className="text-sm">
                 {PHASE_ICON[hud.phaseId]} {hud.phase}
@@ -256,7 +276,7 @@ export default function App() {
             </div>
           )}
 
-          <div className="pointer-events-none absolute left-1/2 top-3 z-20 flex w-[min(92%,420px)] -translate-x-1/2 flex-col items-center gap-1.5 max-sm:top-auto max-sm:bottom-[190px]" style={{ marginTop: 'env(safe-area-inset-top)' }}>
+          <div className="pointer-events-none absolute left-1/2 top-3 z-20 flex w-[min(92%,420px)] -translate-x-1/2 flex-col items-center gap-1.5 max-sm:top-auto max-sm:bottom-[190px] short:top-auto short:bottom-[118px] short:w-[min(46%,360px)]" style={{ marginTop: 'env(safe-area-inset-top)' }}>
             {toasts.map((t) => (
               <div
                 key={t.id}
@@ -277,7 +297,7 @@ export default function App() {
             </div>
           )}
 
-          <div className="absolute right-3 top-16 z-20 flex flex-col gap-2 max-sm:top-[64px]" style={{ marginTop: 'env(safe-area-inset-top)' }}>
+          <div className="absolute right-3 top-16 z-20 flex flex-col gap-2 max-sm:top-[64px] short:right-16 short:top-3 short:flex-row" style={{ marginTop: 'env(safe-area-inset-top)' }}>
             {(
               [
                 ['bag', '🎒', '背包', 'B'],
@@ -289,7 +309,7 @@ export default function App() {
               <button
                 key={k}
                 data-testid={`open-${k}`}
-                className={`panel relative h-12 w-12 rounded-2xl text-xl ${panel === k ? 'ring-2 ring-[#c9a35a]' : ''}`}
+                className={`panel relative h-12 w-12 rounded-2xl text-xl short:h-11 short:w-11 short:text-lg ${panel === k ? 'ring-2 ring-[#c9a35a]' : ''}`}
                 onClick={() => setPanel((p) => (p === k ? null : k))}
                 aria-label={label}
               >
@@ -304,7 +324,7 @@ export default function App() {
               </button>
             ))}
             {(hud.camp.fire || hud.camp.pot) && (
-              <button data-testid="open-camp" className={`panel h-12 w-12 rounded-2xl text-xl ${panel === 'camp' ? 'ring-2 ring-[#c9a35a]' : ''}`} onClick={() => setPanel((p) => (p === 'camp' ? null : 'camp'))}>
+              <button data-testid="open-camp" className={`panel h-12 w-12 rounded-2xl text-xl short:h-11 short:w-11 short:text-lg ${panel === 'camp' ? 'ring-2 ring-[#c9a35a]' : ''}`} onClick={() => setPanel((p) => (p === 'camp' ? null : 'camp'))}>
                 🔥<div className="text-[9px] leading-none">營地</div>
               </button>
             )}
@@ -401,8 +421,9 @@ export default function App() {
             >
               <span className="text-2xl leading-none">{hud.action.icon}</span>
               <span data-testid="action-label" className="mt-0.5 text-[11px] font-black leading-tight">
-                {hud.action.label}
+                {hud.action.label.split('（')[0]}
               </span>
+              {hud.action.label.includes('（') && <span className="text-[9px] leading-tight opacity-80">{hud.action.label.split('（')[1].replace('）', '')}</span>}
               {!isTouch && <span className="text-[9px] opacity-70">F 鍵</span>}
             </button>
           )}
@@ -440,7 +461,7 @@ export default function App() {
             </div>
           )}
 
-          {hint && (
+          {hint && !panel && !settings && (
             <div className="panel pointer-events-none absolute bottom-6 left-1/2 z-10 max-w-[92%] -translate-x-1/2 rounded-2xl px-4 py-2 text-center text-xs leading-relaxed max-sm:bottom-auto max-sm:top-[236px]">
               {isTouch
                 ? '左下按住拖動移動，推到底會跑 · 右下紅色鈕攻擊 · 靠近東西會出現動作鈕 · 天黑記得開手電筒 · 右上 🗺️ 看全圖 · ⚙️ 裡有說明'
@@ -448,9 +469,20 @@ export default function App() {
             </div>
           )}
 
+          {away && !death && !hud.sleeping && (
+            <div data-testid="away-screen" className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black/60 px-6 text-center" onClick={() => setAway(false)}>
+              <div className="text-3xl">⏸️</div>
+              <div className="mt-2 text-lg font-black">暫停中</div>
+              <div className="mt-1 text-xs text-white/65">你剛剛切到別的地方，遊戲先停著等你</div>
+              <button data-testid="resume-btn" className="mt-6 rounded-2xl bg-[#c9a35a] px-8 py-3 font-black text-[#20180e]" onClick={() => setAway(false)}>
+                繼續玩
+              </button>
+            </div>
+          )}
+
           {settings && (
             <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/55" onClick={() => setSettings(false)}>
-              <div className="panel w-80 max-w-[92%] rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
+              <div data-testid="settings-panel" className="panel max-h-[92%] w-80 max-w-[92%] overflow-y-auto rounded-2xl p-5 short:p-4" onClick={(e) => e.stopPropagation()}>
                 <div className="mb-3 text-lg font-black">設定</div>
                 <div className="mb-1 flex text-xs text-white/60">
                   <span>🎵 音樂</span>
@@ -481,11 +513,26 @@ export default function App() {
                   onChange={(e) => sound.setPrefs({ sfx: +e.target.value / 100 })}
                   className="mb-4 w-full accent-[#c9a35a]"
                 />
+                <div className="mb-1 flex text-xs text-white/60">
+                  <span>🖐️ 轉鏡頭靈敏度</span>
+                  <span className="flex-1" />
+                  <span>{prefs.camSens.toFixed(1)} 倍</span>
+                </div>
+                <input
+                  data-testid="cam-sens"
+                  type="range"
+                  min={4}
+                  max={20}
+                  value={Math.round(prefs.camSens * 10)}
+                  onChange={(e) => prefStore.set({ camSens: +e.target.value / 10 })}
+                  className="mb-4 w-full accent-[#c9a35a]"
+                />
                 <div className="mb-1 text-xs text-white/60">畫質</div>
                 <div className="flex gap-2">
                   {QUALITY_OPTIONS.map((q) => (
                     <button
                       key={q.id}
+                      data-testid={`quality-${q.id}`}
                       className={`flex-1 rounded-xl py-2 text-xs font-bold ${quality === q.id ? 'bg-[#c9a35a] text-[#20180e]' : 'bg-white/10'}`}
                       onClick={() => qualityStore.set(q.id)}
                     >
@@ -493,6 +540,23 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+                <div data-testid="quality-hint" className="mt-1 text-[11px] text-white/45">
+                  {QUALITY_OPTIONS.find((q) => q.id === quality)?.hint}
+                  {qualityStore.isAuto() && '（自動選的，太卡會自己調低）'}
+                  {engine.current && engine.current.lastFps > 0 && ` · 約 ${Math.round(engine.current.lastFps)} 格／秒`}
+                </div>
+                {document.fullscreenEnabled && (
+                  <button
+                    data-testid="fullscreen-btn"
+                    className="mt-4 w-full rounded-xl bg-white/12 py-2.5 text-sm"
+                    onClick={() => {
+                      if (document.fullscreenElement) void document.exitFullscreen();
+                      else void document.documentElement.requestFullscreen?.().catch(() => {});
+                    }}
+                  >
+                    {isFull ? '↙️ 離開全螢幕' : '⛶ 全螢幕'}
+                  </button>
+                )}
                 <button
                   data-testid="settings-help"
                   className="mt-4 w-full rounded-xl bg-white/12 py-2.5 text-sm"
@@ -537,7 +601,7 @@ export default function App() {
                     重新開始
                   </button>
                 )}
-                <div className="mt-4 text-center text-[11px] text-white/45">版本 {buildId} · 人物與殭屍模型：Quaternius（CC0）</div>
+                <div className="mt-4 text-center text-[11px] text-white/45">版本 {APP_VERSION}（{buildId}）· 人物與殭屍模型：Quaternius（CC0）</div>
               </div>
             </div>
           )}

@@ -6,7 +6,7 @@ const BUILD_ID: string = import.meta.env.VITE_BUILD_ID ?? 'dev';
  * 手機瀏覽器常把分頁留著不重新載入（放一夜再打開還是舊版）。
  * 回到畫面時、以及每 5 分鐘，看一下網站上有沒有新版本，有就請玩家點一下更新。
  */
-export function UpdateBanner() {
+export function UpdateBanner({ onUpdate }: { onUpdate?: () => void }) {
   const [newer, setNewer] = useState(false);
 
   useEffect(() => {
@@ -45,7 +45,10 @@ export function UpdateBanner() {
     <button
       type="button"
       data-testid="update-banner"
-      onClick={() => window.location.reload()}
+      onClick={() => {
+        onUpdate?.();
+        window.location.reload();
+      }}
       className="absolute top-16 left-1/2 z-50 -translate-x-1/2 rounded-full border-2 border-[#5a3e2b] bg-[#ffe08a] px-4 py-2 text-[13px] font-extrabold text-[#5a3e2b] shadow-lg max-sm:top-14"
     >
       🔄 有新版本，點一下更新（存檔會保留）

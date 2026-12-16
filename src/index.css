@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* 手機橫放：螢幕很矮 */
+@custom-variant short (@media (max-height: 520px));
+
 * {
   box-sizing: border-box;
 }
@@ -19,6 +22,8 @@ body,
   user-select: none;
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
 }
 
 canvas {

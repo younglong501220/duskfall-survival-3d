@@ -1,0 +1,17 @@
+{
+  "name": "暮色餘生 3D Duskfall 3D",
+  "short_name": "暮色餘生",
+  "description": "荒野與殭屍小鎮的 3D 生存遊戲。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#12121a",
+  "theme_color": "#1a1a24",
+  "lang": "zh-Hant",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
