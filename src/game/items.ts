@@ -34,7 +34,7 @@ export const ITEMS: Record<string, ItemDef> = {
   cloth: I({ id: 'cloth', name: '舊衣物', icon: '👕', cat: 'material', stack: 10, desc: '可以撕成布條。' }),
   plank: I({ id: 'plank', name: '木板', icon: '🟫', cat: 'material', stack: 20, desc: '在木工台把木頭鋸成的木板。' }),
   nails: I({ id: 'nails', name: '一把鐵釘', icon: '📌', cat: 'material', stack: 20, desc: '釘木板用。' }),
-  bottle: I({ id: 'bottle', name: '空水瓶', icon: '🧴', cat: 'material', stack: 6, desc: '可以在水塔、雨水桶或水槽裝水。' }),
+  bottle: I({ id: 'bottle', name: '空水瓶', icon: '🧴', cat: 'material', stack: 6, desc: '可以在水塔或雨水桶裝水。喝完礦泉水、煮好的水也會留下空瓶。' }),
 
   // ---- 食物 ----
   berry: I({ id: 'berry', name: '野莓', icon: '🫐', cat: 'food', stack: 20, desc: '酸酸的野莓。生吃有點傷胃。', food: 8, water: 2, sick: 0.05 }),

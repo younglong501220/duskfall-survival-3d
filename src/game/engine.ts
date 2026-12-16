@@ -686,7 +686,7 @@ export class Engine {
           if (left && left.length === 0) return { icon: '📦', label: `${sp.name}（空了）`, enabled: false };
           return { icon: '🔍', label: `搜${sp.name}`, enabled: true };
         }
-        if (sp.kind === 'water') return { icon: '🫙', label: `${sp.name}裝水`, enabled: hasItem(s, 'bottle') };
+        if (sp.kind === 'water') return hasItem(s, 'bottle') ? { icon: '🫙', label: `${sp.name}裝水`, enabled: true } : { icon: '🫙', label: `${sp.name}裝水（要空水瓶）`, enabled: false };
         if (sp.kind === 'bed') return { icon: '🛏️', label: '睡覺', enabled: true };
         if (sp.kind === 'workbench') return { icon: '🔨', label: sp.name, enabled: true };
         if (sp.kind === 'locked') {
@@ -732,7 +732,7 @@ export class Engine {
         const sp = t.spot;
         if (sp.kind === 'container') return this.search(sp);
         if (sp.kind === 'water') {
-          if (!hasItem(s, 'bottle')) return this.toast('要有空水瓶才能裝水，廚房常找得到', 'bad');
+          if (!hasItem(s, 'bottle')) return this.toast('要有空水瓶才能裝水：喝完礦泉水會留下空瓶，廚房和車裡也找得到', 'info');
           const n = countItem(s, 'bottle');
           removeItem(s, 'bottle', n);
           const left = addItem(s, 'raw_water', n);
@@ -768,6 +768,7 @@ export class Engine {
       if (g.tool === 'stone_axe') return this.toast('要石斧才能砍樹：細枝 ×2＋燧石 ×1 就能做', 'info');
       if (g.tool === 'stone_pick') return this.toast('要石鎬才能敲石頭：細枝 ×2＋燧石 ×2 就能做', 'info');
     }
+    if (t.kind === 'spot' && t.spot.kind === 'water') return this.toast('要有空水瓶才能裝水：喝完礦泉水會留下空瓶，廚房和車裡也找得到', 'info');
     if (t.kind === 'spot' && (t.spot.kind === 'container' || (t.spot.kind === 'locked' && this.containers.has(t.spot.id)))) return this.toast('這裡已經搜光了', 'info');
     if (t.kind === 'spot' && t.spot.kind === 'locked') return this.toast('箱子鎖住了，要找撬棍才打得開（修車廠、工作坊可能有）', 'info');
     if (t.kind === 'win') return this.toast('窗戶可以用鐵鎚＋木板＋鐵釘封起來（按 🔨 釘木板）', 'info');
