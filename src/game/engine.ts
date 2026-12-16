@@ -44,6 +44,8 @@ import {
   type TreatAction,
   type WoundType,
 } from './survival';
+import { zombieInfo } from './guide';
+import { cleanName, DEFAULT_HERO, heroOf, type HeroId } from './heroes';
 import { nearestNode, refreshNode, type ResourceNode } from './wilds';
 import { clearSave } from './save';
 import { Weather, WEATHER_ICON, WEATHER_LABEL, tintSky, type WeatherKind } from './weather';
@@ -81,6 +83,7 @@ export interface LightHud {
 
 export interface HudState {
   day: number;
+  name: string;
   clock: string;
   phase: string;
   phaseId: string;
@@ -208,7 +211,7 @@ export class Engine {
   private clockT = 0;
   private shadeMsgT = -99;
   private hitT = 0;
-  onToast: (text: string, tone?: 'good' | 'bad' | 'info') => void = () => {};
+  onToast: (text: string, tone?: 'good' | 'bad' | 'info', ms?: number) => void = () => {};
   onPanel: (p: PanelRequest) => void = () => {};
   onDeath: (cause: string, day: number) => void = () => {};
 
@@ -254,9 +257,7 @@ export class Engine {
     this.town = buildTown(this.scene, this.col);
     this.wilds = buildWilds(this.scene, this.col);
     this.camp = new Camp(this.scene, this.col);
-    this.player = new AnimatedCharacter('survivor', 1.78);
-    this.player.play('Idle', 0);
-    this.scene.add(this.player.group);
+    this.setHero(DEFAULT_HERO);
     // 手電筒：從胸口往前照
     this.flash.position.set(0, 1.35, 0.25);
     this.flash.target.position.set(0, 0.2, 9);
@@ -317,7 +318,33 @@ export class Engine {
   }
 
   // ---------- 開始／存檔 ----------
-  start(save: SaveData | null) {
+  /** 現在的主角外型和名字 */
+  heroId: HeroId = DEFAULT_HERO;
+  heroName = heroOf(DEFAULT_HERO).name;
+
+  /** 換主角外型：手電筒、火把這些掛在身上的東西搬到新模型上 */
+  setHero(id: HeroId, name?: string) {
+    const h = heroOf(id);
+    this.heroName = cleanName(name, h);
+    if (this.player && this.heroId === h.id) return;
+    this.heroId = h.id;
+    const old = this.player;
+    const next = new AnimatedCharacter(h.model, h.height, h.recolor ? { key: h.id, pairs: h.recolor } : undefined);
+    if (old) {
+      for (const c of [...old.group.children]) if (c !== old.model) next.group.add(c);
+      next.group.position.copy(old.group.position);
+      next.group.rotation.copy(old.group.rotation);
+      this.scene.remove(old.group);
+      old.dispose();
+    }
+    this.player = next;
+    this.scene.add(next.group);
+    next.play('Idle', 0);
+  }
+
+  start(save: SaveData | null, pick?: { id: HeroId; name: string }) {
+    if (save) this.setHero(heroOf(save.hero?.id).id, save.hero?.name);
+    else if (pick) this.setHero(pick.id, pick.name);
     if (save) {
       this.day = save.day;
       this.hour = save.hour;
@@ -381,6 +408,7 @@ export class Engine {
     this.player.play('Idle', 0);
     this.placeCamera(true);
     this.save();
+    this.emitHud();
   }
 
   /** 把採過的東西、搜過的容器、營地都清掉 */
@@ -427,8 +455,9 @@ export class Engine {
     return (this.day - 1) * 24 + this.hour;
   }
 
-  stop() {
-    if (this.playing) this.save();
+  /** 停止遊戲；save = false 就不存（回到上次自動存檔） */
+  stop(save = true) {
+    if (this.playing && save) this.save();
     this.playing = false;
   }
 
@@ -444,7 +473,8 @@ export class Engine {
     const winState: Record<string, [number, number, number, boolean]> = {};
     for (const w of this.town.windows) if (w.hp < WIN_HP || w.bar || w.broken) winState[w.id] = [Math.round(w.hp), w.bar, Math.round(w.bhp), w.broken];
     const ok = writeSave({
-      v: 4,
+      v: 5,
+      hero: { id: this.heroId, name: this.heroName },
       savedAt: Date.now(),
       day: this.day,
       hour: this.hour,
@@ -462,6 +492,7 @@ export class Engine {
       spawnDay: this.spawnDay,
       weather: this.weather.toSave(),
     });
+    if (ok) this.lastSaveAt = Date.now();
     return ok;
   }
 
@@ -576,6 +607,11 @@ export class Engine {
   private onPageHide = () => {
     if (this.playing) this.save();
   };
+  /** 上次存檔是幾秒前 */
+  get savedAgo() {
+    return this.lastSaveAt ? Math.round((Date.now() - this.lastSaveAt) / 1000) : -1;
+  }
+  private lastSaveAt = 0;
 
   /** 測試用：直接跳到某個時間 */
   debugSetHour(h: number) {
@@ -596,8 +632,100 @@ export class Engine {
   }
 
   // ---------- 互動 ----------
-  private toast(text: string, tone: 'good' | 'bad' | 'info' = 'info') {
-    this.onToast(text, tone);
+  private toast(text: string, tone: 'good' | 'bad' | 'info' = 'info', ms?: number) {
+    this.onToast(text, tone, ms);
+  }
+
+  // ---------- 殭屍圖鑑：第一次遇到某種殭屍時介紹一下 ----------
+  private seenZombies: Set<string> = (() => {
+    try {
+      return new Set<string>(JSON.parse(localStorage.getItem('duskfall-3d:seen-zombies') || '[]'));
+    } catch {
+      return new Set<string>();
+    }
+  })();
+  private checkNewZombies() {
+    for (const z of this.zombies) {
+      if (!z.alive || z.gone || this.seenZombies.has(z.kind)) continue;
+      if (Math.hypot(z.x - this.px, z.z - this.pz) > (z.alert ? 16 : 11)) continue;
+      const info = zombieInfo(z.kind);
+      if (!info) continue;
+      this.seenZombies.add(z.kind);
+      try {
+        localStorage.setItem('duskfall-3d:seen-zombies', JSON.stringify([...this.seenZombies]));
+      } catch {
+        /* 記不住就下次再介紹 */
+      }
+      this.toast(`${info.icon} 第一次遇到「${info.name}」：${info.short}`, 'info', 6500);
+      return;
+    }
+  }
+
+  // ---------- 提示建議（玩家在設定打開才有） ----------
+  private hintTimer = 25;
+  private lastHint = '';
+  /** 照現在的情況，給最該做的幾件事 */
+  advice(): { key: string; text: string }[] {
+    const s = this.surv;
+    const out: { key: string; text: string }[] = [];
+    if (s.dead) return out;
+    const has = (id: string) => hasItem(s, id);
+    const owned = (cat: string) => s.inv.find((x) => itemDef(x.id).cat === cat && x.n > 0);
+    const st = new Set(statuses(s).map((x) => x.id));
+    const ph = phaseOf(this.hour);
+    const inside = !!this.houseAt(this.px, this.pz);
+    const chasing = this.zombies.some((z) => z.alive && z.alert && Math.hypot(z.x - this.px, z.z - this.pz) < 20);
+    if (st.has('bleed'))
+      out.push({
+        key: 'bleed',
+        text: has('rag') || has('bandage') ? '你在流血：打開 🩺 身體，用布條或繃帶包紮流血的部位。' : '你在流血：要布條或繃帶。起點小屋的浴室藥櫃、社區診所找得到；衣服布料也能做布條。',
+      });
+    if (chasing)
+      out.push({ key: 'chase', text: inside ? '殭屍在追你：站在門邊按「關門」，或把門窗釘上木板。' : '殭屍在追你：跑進最近的屋子關門，或拿武器正面打。肋骨怪很快，用走的會被追上。' });
+    if (s.water < 30) {
+      const d = owned('drink');
+      out.push({
+        key: 'water',
+        text: d ? `口渴了：背包裡有${itemDef(d.id).name}，打開 🎒 喝掉。` : has('bottle') ? '口渴了：帶空瓶去小鎮西北的水塔或北邊農舍的雨水桶裝水，生水最好煮過再喝。' : '口渴了：街角雜貨店、冰箱找得到礦泉水；喝完會留下空瓶，可以拿去裝水。',
+      });
+    }
+    if (s.food < 30) {
+      const f = owned('food');
+      out.push({ key: 'food', text: f ? `肚子餓了：背包裡有${itemDef(f.id).name}，打開 🎒 吃掉。` : '肚子餓了：街角雜貨店和廚房有罐頭、餅乾；荒野的灌木叢有野莓。' });
+    }
+    if ((ph === 'dusk' || ph === 'night') && !inside)
+      out.push({ key: 'dark', text: ph === 'dusk' ? '天快黑了：回到屋裡關好門，準備手電筒或生一堆營火。' : '晚上在外面很危險：殭屍更快，又看不清楚。打開手電筒，盡快回到屋裡。' });
+    else if (ph === 'night' && !s.light && (has('flashlight') || has('torch')))
+      out.push({ key: 'light', text: `太暗了：按 ${this.touchHint('🔦', 'L')} 打開照明，理智比較不會掉。` });
+    if (st.has('cold')) out.push({ key: 'cold', text: '好冷：躲進屋裡、離開雨，或靠近營火取暖。' });
+    if (st.has('energy')) out.push({ key: 'energy', text: '累了：找張床睡覺（起點小屋、診所、民宅都有），睡前把門關好。' });
+    if (st.has('sanity')) out.push({ key: 'sanity', text: '理智偏低：吃巧克力、喝安神花茶、待在營火旁，或白天好好睡一覺。' });
+    if (st.has('infect')) out.push({ key: 'infect', text: '傷口發炎了：用酒精消毒，嚴重時吃抗生素（社區診所有）。' });
+    if (!s.equip && !owned('weapon') && !has('knife') && !has('stone_axe'))
+      out.push({ key: 'weapon', text: '手上沒有武器：起點小屋的流理台可能有小刀；也可以撿 2 根細枝和 1 塊燧石做石斧。' });
+    if (!out.length) out.push({ key: 'idle', text: '目前沒有急事：打開 🗺️ 全圖，挑一間還沒搜完的房子去找物資。' });
+    return out;
+  }
+  private touchHint(touch: string, key: string) {
+    return matchMedia('(pointer: coarse)').matches ? touch : key;
+  }
+  /** 玩家按 💡：說最該做的事 */
+  hintNow() {
+    const a = this.advice();
+    this.lastHint = a[0]?.key ?? '';
+    this.hintTimer = 45;
+    this.toast(`💡 ${a[0]?.text ?? ''}`, 'info', 7000);
+  }
+  private autoHint(dt: number) {
+    if (!prefStore.prefs.hints) return;
+    this.hintTimer -= dt;
+    if (this.hintTimer > 0) return;
+    this.hintTimer = 8;
+    const a = this.advice().filter((x) => x.key !== 'idle');
+    if (!a.length || a[0].key === this.lastHint) return;
+    this.lastHint = a[0].key;
+    this.hintTimer = 50;
+    this.toast(`💡 ${a[0].text}`, 'info', 7000);
   }
 
   private nodeAvailable(n: ResourceNode) {
@@ -632,7 +760,8 @@ export class Engine {
     };
     for (const d of this.town.doors) {
       const dist = Math.hypot(d.pos.x - px, d.pos.z - pz);
-      if (dist < 2.3) consider({ kind: 'door', door: d }, dist + 0.25);
+      // 開著的門：走過去之後回頭，優先給「關門」
+      if (dist < 2.3) consider({ kind: 'door', door: d }, d.open && !d.broken && dist < 2 ? dist - 0.6 : dist + 0.25);
     }
     for (const w of this.town.windows) {
       if (Math.abs(w.pos.x - px) > 2.5 || Math.abs(w.pos.z - pz) > 2.5) continue;
@@ -719,6 +848,10 @@ export class Engine {
         if (t.door.bar > 0) return this.unboard({ kind: 'door', d: t.door });
         if (t.door.broken) return;
         t.door.open = !t.door.open;
+        if (!t.door.open && !this.closedOnce) {
+          this.closedOnce = true;
+          this.toast('門關上了：殭屍要撞一陣子才進得來，再按一次就打開', 'info');
+        }
         this.play('door');
         this.noise(t.door.pos.x, t.door.pos.z, 4);
         return;
@@ -892,6 +1025,7 @@ export class Engine {
       hidden: false,
       sight: 16,
       night: false,
+      speedMul: prefStore.prefs.zombieSpeed,
       noises: this.noises,
       houseAt: (x, z) => this.houseAt(x, z),
       rnd: this.rnd,
@@ -1388,6 +1522,7 @@ export class Engine {
     zw.hidden = !this.playing || s.dead || !!this.sleep;
     const night = this.isNight();
     zw.night = night;
+    zw.speedMul = prefStore.prefs.zombieSpeed;
     const lit = this.playing && !!s.light;
     zw.sight = (!night ? 16 : lit ? 22 : this.nearBurningFire(5) ? 15 : 7.5) * this.weather.sightFactor();
     zw.noises = this.noises;
@@ -1757,6 +1892,8 @@ export class Engine {
     this.changed();
   }
   debugSteps = 1;
+  /** 第一次關門時提示一下 */
+  private closedOnce = false;
   /** 暫停的原因（看地圖、說明、設定、切到別的 App）；有任何一個就暫停，遊戲和聲音都停 */
   private pauseWhy = new Set<string>();
   get paused() {
@@ -1934,6 +2071,8 @@ export class Engine {
 
     this.hudTimer += dt;
     if (this.hudTimer > 0.2) {
+      this.checkNewZombies();
+      this.autoHint(this.hudTimer);
       this.hudTimer = 0;
       this.emitHud();
     }
@@ -2198,6 +2337,8 @@ export class Engine {
       if (h.cut !== target) {
         h.cut += Math.sign(target - h.cut) * Math.min(Math.abs(target - h.cut), dt * 4);
         h.walls.scale.y = 1 - h.cut * 0.72;
+        // 牆切矮時，門不要跟著縮成一條線：留七成高，才看得出開著還是關著
+        if (h.door) h.door.pivot.scale.y = (1 - h.cut * 0.3) / h.walls.scale.y;
         h.roof.visible = h.cut < 0.5;
       }
     }
@@ -2211,6 +2352,7 @@ export class Engine {
     }
     this.onHud({
       day: this.day,
+      name: this.heroName,
       clock: clockText(this.hour),
       phase: PHASE_LABEL[ph],
       phaseId: ph,

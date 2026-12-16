@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { cloneCharacter, type ModelName } from './assets';
+import { recolorTexture } from './heroes';
 
 const WEAPON_NODES = ['Axe', 'Guitar', 'Knife', 'Pistol', 'Rifle', 'Shotgun', 'SMG', 'Spear', 'WoodenBat_Barbed', 'WoodenBat_Saw'];
 
@@ -12,7 +13,7 @@ export class AnimatedCharacter {
   readonly model: THREE.Object3D;
   private weapons = new Map<string, THREE.Object3D>();
 
-  constructor(name: ModelName, height: number) {
+  constructor(name: ModelName, height: number, recolor?: { key: string; pairs: [number, number][] }) {
     const { root, clips } = cloneCharacter(name);
     this.model = root;
     // 量出原始高度，統一縮放到指定身高
@@ -32,6 +33,15 @@ export class AnimatedCharacter {
       }
       const m = o as THREE.SkinnedMesh;
       if (m.isSkinnedMesh) m.frustumCulled = false;
+      // 換色：複製一份材質，貼圖換成改過顏色的版本
+      if (recolor && recolor.pairs.length && (m as THREE.Mesh).isMesh) {
+        const mat = m.material as THREE.MeshStandardMaterial;
+        if (mat && mat.map) {
+          const nm = mat.clone();
+          nm.map = recolorTexture(recolor.key, mat.map, recolor.pairs);
+          m.material = nm;
+        }
+      }
     });
     this.group.add(root);
     this.mixer = new THREE.AnimationMixer(root);

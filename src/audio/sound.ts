@@ -13,18 +13,37 @@ const FILES: Record<Track, string> = {
 export const TRACK_LABEL: Record<Track, string> = { wild: '白天荒野', night: '夜晚', town: '小鎮探索', chase: '被殭屍追' };
 
 const KEY = 'duskfall-3d:audio';
+/** 音樂怎麼放：自動照情況換、固定一首、或關掉 */
+export type MusicMode = 'auto' | Track | 'off';
+export const MUSIC_MODES: { v: MusicMode; label: string }[] = [
+  { v: 'auto', label: '🔁 自動換' },
+  { v: 'wild', label: '🌲 白天荒野' },
+  { v: 'night', label: '🌙 夜晚' },
+  { v: 'town', label: '🏘️ 小鎮探索' },
+  { v: 'chase', label: '🧟 被殭屍追' },
+  { v: 'off', label: '🚫 關掉音樂' },
+];
 export interface AudioPrefs {
   music: number; // 0–1
   sfx: number; // 0–1
+  mode: MusicMode;
+  /** 全部靜音（音量設定不變，取消靜音就恢復） */
+  muted: boolean;
 }
 function readPrefs(): AudioPrefs {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (v && typeof v.music === 'number' && typeof v.sfx === 'number') return { music: clamp01(v.music), sfx: clamp01(v.sfx) };
+    if (v && typeof v.music === 'number' && typeof v.sfx === 'number')
+      return {
+        music: clamp01(v.music),
+        sfx: clamp01(v.sfx),
+        mode: MUSIC_MODES.some((m) => m.v === v.mode) ? v.mode : 'auto',
+        muted: v.muted === true,
+      };
   } catch {
     /* 讀不到就用預設 */
   }
-  return { music: 0.6, sfx: 0.8 };
+  return { music: 0.6, sfx: 0.8, mode: 'auto', muted: false };
 }
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
@@ -39,6 +58,8 @@ class Sound {
   private sfxBus: GainNode | null = null;
   private els = new Map<Track, { el: HTMLAudioElement; gain: GainNode }>();
   private want: Track | null = null;
+  /** 遊戲照情況要放的那首（自動模式才用得到） */
+  private auto: Track | null = null;
   current: Track | null = null;
   private unlocked = false;
   private noiseBuf: AudioBuffer | null = null;
@@ -62,6 +83,7 @@ class Sound {
   }
 
   setPrefs(p: Partial<AudioPrefs>) {
+    const modeChanged = p.mode !== undefined && p.mode !== this.prefs.mode;
     this.prefs = { ...this.prefs, ...p };
     this.prefs.music = clamp01(this.prefs.music);
     this.prefs.sfx = clamp01(this.prefs.sfx);
@@ -71,12 +93,14 @@ class Sound {
       /* 存不了就算了 */
     }
     this.applyVolumes();
+    if (modeChanged) this.apply();
     for (const fn of this.listeners) fn(this.prefs);
   }
 
   private applyVolumes() {
     if (!this.ctx || !this.musicBus || !this.sfxBus) return;
     const t = this.ctx.currentTime;
+    this.master?.gain.setTargetAtTime(this.prefs.muted ? 0 : 1, t, 0.03);
     // 人耳對音量是對數感受，平方一下滑桿比較好調
     this.musicBus.gain.setTargetAtTime(this.prefs.music ** 2 * 0.9, t, 0.05);
     this.sfxBus.gain.setTargetAtTime(this.prefs.sfx ** 2, t, 0.05);
@@ -111,7 +135,7 @@ class Sound {
       const ch = this.channel(t);
       if (ch && this.want === t && ch.el.paused) void ch.el.play().catch(() => {});
     }
-    if (this.want) this.play(this.want, true);
+    if (this.want) this.apply(true);
   }
 
   private channel(t: Track) {
@@ -133,8 +157,21 @@ class Sound {
     return ch;
   }
 
+  /** 遊戲告訴我現在的情況該放哪首；玩家固定了某首或關掉，就照玩家的 */
+  play(t: Track | null) {
+    this.auto = t;
+    this.apply();
+  }
+
+  /** 照模式算出真正要放的那首 */
+  private apply(force = false) {
+    const m = this.prefs.mode;
+    const t = m === 'off' ? null : m === 'auto' ? this.auto : this.auto === null ? null : m;
+    this.fadeTo(t, force);
+  }
+
   /** 換音樂：舊的淡出、新的淡入 */
-  play(t: Track | null, force = false) {
+  private fadeTo(t: Track | null, force = false) {
     if (t === this.want && !force) return;
     this.want = t;
     if (!this.ctx || !this.unlocked) return;

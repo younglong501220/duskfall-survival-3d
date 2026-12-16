@@ -5,8 +5,8 @@ import type { StructSave } from './camp';
 import type { Slot, SurvivorState } from './survival';
 
 export interface SaveData {
-  /** 1 = 第一階段；2 = 加上生存、採集、營地；3 = 殭屍血量、門窗木板；4 = 天氣 */
-  v: 1 | 2 | 3 | 4;
+  /** 1 = 第一階段；2 = 加上生存、採集、營地；3 = 殭屍血量、門窗木板；4 = 天氣；5 = 主角外型和名字 */
+  v: 1 | 2 | 3 | 4 | 5;
   savedAt: number;
   day: number;
   hour: number;
@@ -31,6 +31,9 @@ export interface SaveData {
   spawnDay?: number;
   // ---- 第四階段 ----
   weather?: { kind: string; left: number };
+  // ---- 第五階段 ----
+  /** 選的主角外型和名字 */
+  hero?: { id: string; name: string };
 }
 
 export function readSave(): SaveData | null {
@@ -38,7 +41,7 @@ export function readSave(): SaveData | null {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
     const d = JSON.parse(raw) as SaveData;
-    if (d && (d.v === 1 || d.v === 2 || d.v === 3 || d.v === 4) && d.player) return d;
+    if (d && (d.v === 1 || d.v === 2 || d.v === 3 || d.v === 4 || d.v === 5) && d.player) return d;
   } catch {
     /* 壞掉的存檔當作沒有 */
   }

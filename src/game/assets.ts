@@ -4,7 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 // 載入 CC0 模型（Quaternius Zombie Apocalypse Kit）
-export const CHARACTER_MODELS = ['survivor', 'zombie_basic', 'zombie_chubby', 'zombie_ribcage', 'zombie_arm'] as const;
+export const CHARACTER_MODELS = ['survivor', 'hero_sam', 'hero_matt', 'hero_shaun', 'zombie_basic', 'zombie_chubby', 'zombie_ribcage', 'zombie_arm'] as const;
 export const PROP_MODELS = [
   'barrel', 'blood_1', 'blood_2', 'car_pickup', 'car_pickup_armored', 'car_sports', 'car_truck', 'chest', 'cinderblock',
   'container_green', 'container_red', 'couch', 'firehydrant', 'pallet', 'pallet_broken', 'pipes', 'plasticbarrier',

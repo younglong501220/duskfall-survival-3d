@@ -8,6 +8,8 @@ import { HOUSES, TOWN_HALF, WALK_HALF, ROAD_HALF, WORLD_HALF } from '../game/lay
 import { SPOTS, type Spot } from '../game/loot';
 import { FINDABLE, NODE_WHERE, placeOf, sourcesOf } from '../game/mapinfo';
 import type { NodeKind } from '../game/wilds';
+import { houseInfo } from '../game/guide';
+import { HouseCard } from './HelpPanel';
 
 type View = 'all' | 'town';
 type Snap = ReturnType<Engine['mapSnapshot']>;
@@ -43,6 +45,7 @@ export function MapPanel({ engine, onClose }: { engine: Engine; onClose: () => v
   const [view, setView] = useState<View>(inTown ? 'town' : 'all');
   const [sel, setSel] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [house, setHouse] = useState<string | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState(320);
@@ -78,8 +81,22 @@ export function MapPanel({ engine, onClose }: { engine: Engine; onClose: () => v
     c.height = size * dpr;
     const ctx = c.getContext('2d')!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawMap(ctx, size, view, snap, sel, src, nodes);
-  }, [size, view, snap, sel, src, nodes]);
+    drawMap(ctx, size, view, snap, sel, src, nodes, house);
+  }, [size, view, snap, sel, src, nodes, house]);
+
+  // 點地圖上的房子：看房屋介紹
+  const onMapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const half = view === 'all' ? WORLD_HALF : TOWN_HALF + 6;
+    const k = size / (half * 2);
+    const x = (e.clientX - r.left) / k - half;
+    const z = (e.clientY - r.top) / k - half;
+    const pad = view === 'all' ? 3 : 1;
+    const h = HOUSES.find((h) => Math.abs(x - h.x) < h.w / 2 + pad && Math.abs(z - h.z) < h.d / 2 + pad);
+    setHouse(h ? h.id : null);
+    if (h) setPicking(false);
+  };
+  const hInfo = house ? houseInfo(house) : undefined;
 
   // 結果清單
   const list = useMemo(() => {
@@ -143,7 +160,7 @@ export function MapPanel({ engine, onClose }: { engine: Engine; onClose: () => v
             </button>
           </div>
           <div ref={wrap} className="flex min-h-0 flex-1 items-center justify-center p-2 max-sm:aspect-square max-sm:max-h-[min(52vh,100vw)]">
-            <canvas data-testid="map-canvas" ref={canvas} style={{ width: size, height: size }} className="rounded-xl" />
+            <canvas data-testid="map-canvas" ref={canvas} style={{ width: size, height: size }} className="cursor-pointer rounded-xl" onClick={onMapClick} />
           </div>
         </div>
 
@@ -190,6 +207,7 @@ export function MapPanel({ engine, onClose }: { engine: Engine; onClose: () => v
                             className={`flex items-center gap-1 rounded-lg px-2 py-1 ${sel === id ? 'bg-[#c9a35a] text-[#1a1410]' : 'bg-white/10'}`}
                             onClick={() => {
                               setSel(id);
+                              setHouse(null);
                               setPicking(false);
                             }}
                           >
@@ -201,6 +219,21 @@ export function MapPanel({ engine, onClose }: { engine: Engine; onClose: () => v
                     </div>
                   </div>
                 ))}
+              </div>
+            ) : hInfo ? (
+              <div data-testid="map-house" className="space-y-2">
+                <HouseCard h={hInfo} compact />
+                <div className="text-[11px] opacity-70">
+                  {(() => {
+                    const dx = hInfo.x - snap.px;
+                    const dz = hInfo.z - snap.pz;
+                    const d = Math.hypot(dx, dz);
+                    return d < 8 ? '你就在這附近' : `在你的${dirText(dx, dz)}方 ${Math.round(d)} 公尺`;
+                  })()}
+                </div>
+                <button data-testid="map-house-close" className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold" onClick={() => setHouse(null)}>
+                  {sel ? '← 回到找東西' : '← 回到房屋清單'}
+                </button>
               </div>
             ) : sel && src && list ? (
               <div data-testid="map-results" className="space-y-1.5">
@@ -266,6 +299,14 @@ export function MapPanel({ engine, onClose }: { engine: Engine; onClose: () => v
                   </div>
                   <div>🚗 可以搜的車</div>
                 </div>
+                <div className="pt-1 text-[11px] font-bold opacity-70">🏠 房屋介紹：點地圖上的房子，或點名字</div>
+                <div className="flex flex-wrap gap-1">
+                  {HOUSES.map((h) => (
+                    <button key={h.id} data-testid={`map-house-${h.id}`} className="rounded-lg bg-white/10 px-2 py-1" onClick={() => setHouse(h.id)}>
+                      {h.name}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -285,6 +326,7 @@ function drawMap(
   sel: string | null,
   src: ReturnType<typeof sourcesOf> | null,
   nodes: { kind: string; x: number; z: number }[],
+  house: string | null = null,
 ) {
   const half = view === 'all' ? WORLD_HALF : TOWN_HALF + 6;
   const k = size / (half * 2);
@@ -356,8 +398,9 @@ function drawMap(
         else if (st === 'maybe' && hl !== 'has') hl = 'maybe';
       }
     }
-    ctx.lineWidth = hl ? 3 : 1.2;
-    ctx.strokeStyle = hl === 'has' ? '#7ee07e' : hl === 'maybe' ? '#ffd35a' : 'rgba(240,225,195,0.8)';
+    const picked = h.id === house;
+    ctx.lineWidth = hl || picked ? 3 : 1.2;
+    ctx.strokeStyle = picked ? '#6fd6ff' : hl === 'has' ? '#7ee07e' : hl === 'maybe' ? '#ffd35a' : 'rgba(240,225,195,0.8)';
     ctx.strokeRect(X(x0), Z(z0), h.w * k, h.d * k);
     // 門
     const { side, offset } = h.door;

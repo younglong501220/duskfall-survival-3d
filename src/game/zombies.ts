@@ -138,6 +138,8 @@ export interface ZombieWorld {
   /** 看得多遠：白天遠、晚上近，玩家拿著燈又會被看得很遠 */
   sight: number;
   night: boolean;
+  /** 設定裡的殭屍速度倍率（1 = 標準）；只影響殭屍，不影響主角 */
+  speedMul: number;
   noises: Noise[];
   houseAt(x: number, z: number): House | null;
   rnd: () => number;
@@ -336,13 +338,13 @@ export function updateZombies(list: Zombie[], dt: number, w: ZombieWorld) {
           } else zb.timer = 2 + rnd() * 5;
         }
         if (zb.walking) {
-          const moved = moveToward(zb, zb.tx, zb.tz, zb.speed, dt, w);
+          const moved = moveToward(zb, zb.tx, zb.tz, zb.speed * w.speedMul, dt, w);
           if (Math.hypot(zb.tx - zb.x, zb.tz - zb.z) < 0.4) {
             zb.walking = false;
             zb.timer = 2 + rnd() * 4;
-          } else if (moved < zb.speed * dt * 0.3) zb.timer = Math.min(zb.timer, 0.3);
+          } else if (moved < zb.speed * w.speedMul * dt * 0.3) zb.timer = Math.min(zb.timer, 0.3);
           anim = 'Walk';
-          animSpeed = zb.speed / 0.9;
+          animSpeed = (zb.speed * w.speedMul) / 0.9;
         }
         break;
       }
@@ -359,7 +361,7 @@ export function updateZombies(list: Zombie[], dt: number, w: ZombieWorld) {
           startClimb(zb);
           break;
         }
-        const sp = zb.speed * 1.6;
+        const sp = zb.speed * 1.6 * w.speedMul;
         const moved = moveToward(zb, r.x, r.z, sp, dt, w);
         anim = 'Walk';
         animSpeed = sp / 0.9;
@@ -405,7 +407,7 @@ export function updateZombies(list: Zombie[], dt: number, w: ZombieWorld) {
           startClimb(zb);
           break;
         }
-        const sp = zb.chaseSpeed * (w.night ? 1.12 : 1);
+        const sp = zb.chaseSpeed * (w.night ? 1.12 : 1) * w.speedMul;
         if (dPlayer > 0.85 || !sameRoom) moveToward(zb, r.x, r.z, sp, dt, w);
         else turnTo(zb, Math.atan2(w.px - zb.x, w.pz - zb.z), dt, 6);
         anim = zb.runAnim();
