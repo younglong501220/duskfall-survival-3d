@@ -7,6 +7,8 @@ import { clockText } from './game/daynight';
 import { UpdateBanner, buildId } from './ui/UpdateBanner';
 import { Joystick } from './ui/Joystick';
 import { MapPanel } from './ui/MapPanel';
+import { HelpPanel } from './ui/HelpPanel';
+import { sound, TRACK_LABEL, type AudioPrefs } from './audio/sound';
 import { BagPanel, BodyPanel, CampPanel, CraftPanel, StatusChips, Vitals, type PanelKind } from './ui/Survival';
 
 const isTouch = (() => {
@@ -38,6 +40,25 @@ export default function App() {
   const [toasts, setToasts] = useState<{ id: number; text: string; tone: string }[]>([]);
   const [death, setDeath] = useState<{ cause: string; day: number } | null>(null);
   const toastId = useRef(0);
+  const [help, setHelp] = useState(false);
+  const [audio, setAudio] = useState<AudioPrefs>(sound.prefs);
+  useEffect(() => {
+    const off = sound.subscribe(setAudio);
+    return () => {
+      off();
+    };
+  }, []);
+  // 說明視窗開著時遊戲暫停
+  useEffect(() => {
+    const eng = engine.current;
+    if (!eng || mode !== 'play') return;
+    if (help) {
+      eng.paused = true;
+      return () => {
+        eng.paused = false;
+      };
+    }
+  }, [help, mode]);
 
   useEffect(() => {
     let eng: Engine | null = null;
@@ -85,7 +106,13 @@ export default function App() {
       } else if (k === 'c') toggle('craft');
       else if (k === 'h') toggle('body');
       else if (k === 'm') toggle('map');
-      else if (k === 'escape') setPanel(null);
+      else if (k === '?' || k === 'f1') {
+        e.preventDefault();
+        setHelp((h) => !h);
+      } else if (k === 'escape') {
+        setPanel(null);
+        setHelp(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -107,6 +134,17 @@ export default function App() {
     setDeath(null);
     setMode('play');
     setHint(true);
+    // 第一次開新遊戲，自動打開說明
+    if (fresh) {
+      try {
+        if (!localStorage.getItem('duskfall-3d:help-seen')) {
+          localStorage.setItem('duskfall-3d:help-seen', '1');
+          setHelp(true);
+        }
+      } catch {
+        /* 沒辦法記就算了 */
+      }
+    }
   };
 
   const backToTitle = () => {
@@ -166,9 +204,12 @@ export default function App() {
               >
                 新遊戲
               </button>
+              <button data-testid="title-help" className="rounded-2xl bg-white/8 py-2.5 text-sm font-bold text-[#e6dcc6]" onClick={() => setHelp(true)}>
+                ❓ 怎麼玩
+              </button>
             </div>
           )}
-          <div className="absolute bottom-4 text-[11px] text-white/45">第三階段試玩版：殭屍會聽會追、戰鬥與槍、手電筒和火把、封門窗、暗影怪 · 版本 {buildId}</div>
+          <div className="absolute bottom-4 text-[11px] text-white/45">第四階段試玩版：音樂與音效、天氣、遊戲說明 · 版本 {buildId}</div>
         </div>
       )}
 
@@ -181,6 +222,11 @@ export default function App() {
               <span className="text-sm">
                 {PHASE_ICON[hud.phaseId]} {hud.phase}
               </span>
+              {hud.weather !== 'clear' && (
+                <span data-testid="weather" className="text-sm">
+                  {hud.weatherIcon} {hud.weatherLabel}
+                </span>
+              )}
             </div>
             <div data-testid="place" className="mt-0.5 text-xs text-[#d8cfbd]/85">
               📍 {hud.place}
@@ -397,8 +443,8 @@ export default function App() {
           {hint && (
             <div className="panel pointer-events-none absolute bottom-6 left-1/2 z-10 max-w-[92%] -translate-x-1/2 rounded-2xl px-4 py-2 text-center text-xs leading-relaxed max-sm:bottom-auto max-sm:top-[236px]">
               {isTouch
-                ? '左下按住拖動移動，推到底會跑 · 右下紅色鈕攻擊 · 靠近東西會出現動作鈕 · 天黑記得開手電筒 · 右上 🗺️ 看全圖'
-                : 'WASD 移動 · Shift 跑 · 左鍵或 J 攻擊 · F 互動 · L 手電筒 · G 釘木板 · R 換彈 · B 背包 · C 合成 · H 身體 · M 地圖'}
+                ? '左下按住拖動移動，推到底會跑 · 右下紅色鈕攻擊 · 靠近東西會出現動作鈕 · 天黑記得開手電筒 · 右上 🗺️ 看全圖 · ⚙️ 裡有說明'
+                : 'WASD 移動 · Shift 跑 · 左鍵或 J 攻擊 · F 互動 · L 手電筒 · G 釘木板 · R 換彈 · B 背包 · C 合成 · H 身體 · M 地圖 · ? 說明'}
             </div>
           )}
 
@@ -406,6 +452,35 @@ export default function App() {
             <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/55" onClick={() => setSettings(false)}>
               <div className="panel w-80 max-w-[92%] rounded-2xl p-5" onClick={(e) => e.stopPropagation()}>
                 <div className="mb-3 text-lg font-black">設定</div>
+                <div className="mb-1 flex text-xs text-white/60">
+                  <span>🎵 音樂</span>
+                  <span className="flex-1" />
+                  <span>{Math.round(audio.music * 100)}%</span>
+                </div>
+                <input
+                  data-testid="music-vol"
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(audio.music * 100)}
+                  onChange={(e) => sound.setPrefs({ music: +e.target.value / 100 })}
+                  className="mb-1 w-full accent-[#c9a35a]"
+                />
+                <div className="mb-3 text-[11px] text-white/45">正在播：{TRACK_LABEL[hud.music]}</div>
+                <div className="mb-1 flex text-xs text-white/60">
+                  <span>🔊 音效</span>
+                  <span className="flex-1" />
+                  <span>{Math.round(audio.sfx * 100)}%</span>
+                </div>
+                <input
+                  data-testid="sfx-vol"
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(audio.sfx * 100)}
+                  onChange={(e) => sound.setPrefs({ sfx: +e.target.value / 100 })}
+                  className="mb-4 w-full accent-[#c9a35a]"
+                />
                 <div className="mb-1 text-xs text-white/60">畫質</div>
                 <div className="flex gap-2">
                   {QUALITY_OPTIONS.map((q) => (
@@ -419,7 +494,17 @@ export default function App() {
                   ))}
                 </div>
                 <button
+                  data-testid="settings-help"
                   className="mt-4 w-full rounded-xl bg-white/12 py-2.5 text-sm"
+                  onClick={() => {
+                    setSettings(false);
+                    setHelp(true);
+                  }}
+                >
+                  ❓ 遊戲說明
+                </button>
+                <button
+                  className="mt-3 w-full rounded-xl bg-white/12 py-2.5 text-sm"
                   onClick={() => {
                     if (engine.current?.save()) setToast((n) => n + 1);
                     backToTitle();
@@ -458,6 +543,7 @@ export default function App() {
           )}
         </>
       )}
+      {help && <HelpPanel touch={isTouch} onClose={() => setHelp(false)} />}
     </div>
   );
 }

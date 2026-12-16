@@ -45,6 +45,8 @@ import {
 } from './survival';
 import { nearestNode, refreshNode, type ResourceNode } from './wilds';
 import { clearSave } from './save';
+import { Weather, WEATHER_ICON, WEATHER_LABEL, tintSky, type WeatherKind } from './weather';
+import { sound, type Sfx, type Track } from '../audio/sound';
 
 export interface ActionInfo {
   icon: string;
@@ -101,6 +103,12 @@ export interface HudState {
   hits: number;
   /** 暗影怪現形中 */
   shades: number;
+  // ---- 第四階段 ----
+  weather: WeatherKind;
+  weatherLabel: string;
+  weatherIcon: string;
+  /** 現在放哪一首 */
+  music: Track;
 }
 
 export type PanelRequest = { kind: 'camp' } | { kind: 'craft' } | { kind: 'body' };
@@ -284,6 +292,20 @@ export class Engine {
     window.addEventListener('pagehide', this.onPageHide);
 
     this.zworld = this.makeZombieWorld();
+    this.weather = new Weather(this.scene, this.rnd);
+    this.weather.onThunder = (d) => {
+      if (this.playing) sound.sfx('thunder', d / 30);
+    };
+    this.weather.onChange = (k) => {
+      if (!this.playing) return;
+      const msg: Partial<Record<WeatherKind, string>> = {
+        rain: '開始下雨了。雨聲會蓋過腳步聲，但在外面會變冷',
+        storm: '暴風雨來了！外面很冷，找地方躲',
+        fog: '起霧了，看不遠，殭屍也看不清楚你',
+        clear: '天氣放晴了',
+      };
+      if (msg[k]) this.toast(msg[k]!, k === 'storm' ? 'bad' : 'info');
+    };
     this.spawnZombies(defaultZombieSpawns());
     this.placeCamera(true);
     // 測試用：在主控台可以用 __duskfall 看狀態
@@ -327,7 +349,9 @@ export class Engine {
       }
       for (const [k, v] of Object.entries(save.containers ?? {})) this.containers.set(k, v);
       for (const c of save.camp ?? []) this.camp.add(c.kind, c.x, c.z, c.rot, c.fuel, c.id);
+      this.weather.reset(save.weather as { kind: WeatherKind; left: number } | undefined);
     } else {
+      this.weather.reset(null);
       this.resetWorld();
       this.surv = newSurvivor();
       this.day = 1;
@@ -418,7 +442,7 @@ export class Engine {
     const winState: Record<string, [number, number, number, boolean]> = {};
     for (const w of this.town.windows) if (w.hp < WIN_HP || w.bar || w.broken) winState[w.id] = [Math.round(w.hp), w.bar, Math.round(w.bhp), w.broken];
     const ok = writeSave({
-      v: 3,
+      v: 4,
       savedAt: Date.now(),
       day: this.day,
       hour: this.hour,
@@ -434,6 +458,7 @@ export class Engine {
       doorState,
       winState,
       spawnDay: this.spawnDay,
+      weather: this.weather.toSave(),
     });
     return ok;
   }
@@ -690,6 +715,7 @@ export class Engine {
         if (t.door.bar > 0) return this.unboard({ kind: 'door', d: t.door });
         if (t.door.broken) return;
         t.door.open = !t.door.open;
+        this.play('door');
         this.noise(t.door.pos.x, t.door.pos.z, 4);
         return;
       case 'win':
@@ -786,6 +812,7 @@ export class Engine {
         if (k - left > 0) parts.push(`${itemDef(id).name} ×${k - left}`);
       }
       if (!parts.length) return this.toast('背包滿了', 'bad');
+      this.play(g.tool ? 'chop' : 'pickup');
       if (g.tool) {
         const r = useCharge(s, g.tool);
         if (r === 'broke') this.toast(`${itemDef(g.tool).name}壞掉了`, 'bad');
@@ -824,6 +851,7 @@ export class Engine {
       }
       if (!got.length && !rest.length) return this.toast(`${sp.name}裡什麼都沒有`, 'info');
       if (!got.length) return this.toast('背包滿了，東西留在原地', 'bad');
+      this.play('pickup');
       this.toast(`找到 ${got.join('、')}${rest.length ? '（背包滿了，剩下的留著）' : ''}`, 'good');
     });
   }
@@ -842,7 +870,7 @@ export class Engine {
 
   /** 發出聲音：附近的殭屍會過來看 */
   private noise(x: number, z: number, r: number) {
-    this.noises.push({ x, z, r, t: 0.6 });
+    this.noises.push({ x, z, r: r * this.weather.hearFactor(), t: 0.6 });
   }
 
   private isNight() {
@@ -895,6 +923,7 @@ export class Engine {
       return;
     }
     this.hits++;
+    this.play('hurt');
     this.shake = 0.35;
     s.sanity = Math.max(0, s.sanity - 2.5);
     // 不是每一下都會留下傷口：大多是被推、被打到，有時才會抓傷或咬到
@@ -927,11 +956,13 @@ export class Engine {
     const pos = p.kind === 'door' ? p.d.pos : p.w.pos;
     const near = Math.hypot(pos.x - this.px, pos.z - this.pz) < 22;
     this.noise(pos.x, pos.z, 9);
+    this.play('bang', pos.x, pos.z);
     let msg = '';
     if (p.kind === 'win' && !p.w.broken) {
       p.w.hp -= dmg;
       if (p.w.hp <= 0) {
         p.w.broken = true;
+        this.play('glass', pos.x, pos.z);
         this.noise(pos.x, pos.z, 16);
         msg = '窗戶玻璃被打破了！';
       }
@@ -1013,6 +1044,7 @@ export class Engine {
         const o = p.kind === 'door' ? p.d : p.w;
         o.bar = Math.min(MAX_BOARDS, o.bar + 1);
         o.bhp = BOARD_HP;
+        this.play('board');
         this.refreshPortal(p);
         this.toast(`釘好一塊木板（${o.bar}/${MAX_BOARDS}）。敲打聲可能引來殭屍`, 'good');
       },
@@ -1020,6 +1052,7 @@ export class Engine {
       (t) => {
         if (t > 1.2 && hammered === 0) {
           hammered = 1;
+          this.play('board');
           this.noise(pos.x, pos.z, 18);
         }
       },
@@ -1112,6 +1145,7 @@ export class Engine {
       if (sh) this.prot = Math.atan2(sh.x - this.px, sh.z - this.pz);
     }
     this.swing = { w, t: w.windup };
+    this.play('swing');
     this.atkT = w.cd;
     s.energy = Math.max(0, s.energy - 0.25);
     this.player.playOnce(w.anim, 0.06, w.anim === 'Punch' ? 1.5 : 1.35);
@@ -1147,6 +1181,7 @@ export class Engine {
       }
     }
     if (hit) {
+      this.play('hit');
       this.noise(this.px, this.pz, w.noise);
       if (w.wear) {
         const r = useCharge(s, w.id);
@@ -1156,7 +1191,10 @@ export class Engine {
         }
       }
     }
-    if (killed) this.toast(killed > 1 ? `打倒了 ${killed} 隻殭屍！` : '打倒了一隻殭屍', 'good');
+    if (killed) {
+      this.play('zombieDie');
+      this.toast(killed > 1 ? `打倒了 ${killed} 隻殭屍！` : '打倒了一隻殭屍', 'good');
+    }
   }
 
   private shoot(w: Weapon) {
@@ -1165,6 +1203,7 @@ export class Engine {
     if (mag <= 0) {
       if (countItem(s, w.ammo!) > 0) return this.reload();
       this.atkT = 0.4;
+      this.play('empty');
       return this.toast(`沒有${itemDef(w.ammo!).name}了`, 'bad');
     }
     s.mag[w.id] = mag - 1;
@@ -1174,6 +1213,7 @@ export class Engine {
     if (t) this.prot = Math.atan2(t.x - this.px, t.z - this.pz);
     this.player.group.rotation.y = this.prot;
     this.muzzleT = 0.07;
+    this.play(w.pellets ? 'shotgun' : 'pistol');
     this.shake = w.pellets ? 0.3 : 0.15;
     this.noise(this.px, this.pz, w.noise);
     let killed = 0;
@@ -1201,7 +1241,10 @@ export class Engine {
     }
     // 槍聲會把暗影嚇散
     for (const sh of this.shades) if (Math.hypot(sh.x - this.px, sh.z - this.pz) < 12) sh.hp--;
-    if (killed) this.toast(killed > 1 ? `打倒了 ${killed} 隻殭屍！` : '打倒了一隻殭屍', 'good');
+    if (killed) {
+      this.play('zombieDie');
+      this.toast(killed > 1 ? `打倒了 ${killed} 隻殭屍！` : '打倒了一隻殭屍', 'good');
+    }
     else if (!t && !w.pellets && this.warnT <= 0) {
       this.toast('槍聲傳得很遠……', 'info');
       this.warnT = 4;
@@ -1217,6 +1260,7 @@ export class Engine {
     if (mag >= w.mag!) return;
     if (countItem(s, w.ammo!) <= 0) return this.toast(`沒有${itemDef(w.ammo!).name}可以裝`, 'bad');
     this.reloadT = { id: w.id, t: 0, total: w.reload! };
+    this.play('reload');
   }
 
   private finishReload() {
@@ -1340,7 +1384,7 @@ export class Engine {
     const night = this.isNight();
     zw.night = night;
     const lit = this.playing && !!s.light;
-    zw.sight = !night ? 16 : lit ? 22 : this.nearBurningFire(5) ? 15 : 7.5;
+    zw.sight = (!night ? 16 : lit ? 22 : this.nearBurningFire(5) ? 15 : 7.5) * this.weather.sightFactor();
     zw.noises = this.noises;
     if (this.playing && !s.dead) {
       // 腳步聲：跑步很吵，走路只有旁邊聽得到
@@ -1407,7 +1451,10 @@ export class Engine {
       const sh = new Shade(x, z, this.rnd);
       this.scene.add(sh.char.group);
       this.shades.push(sh);
-      if (this.shades.length === 1) this.toast('黑暗裡好像有什麼在看著你……', 'bad');
+      if (this.shades.length === 1) {
+        this.play('shade');
+        this.toast('黑暗裡好像有什麼在看著你……', 'bad');
+      }
     });
     for (let i = this.shades.length - 1; i >= 0; i--) {
       const sh = this.shades[i];
@@ -1559,6 +1606,7 @@ export class Engine {
       const r = consume(s, index, this.rnd);
       if (!r) return;
       if (bottleBack(id)) addItem(s, 'bottle', 1);
+      this.play('eat');
       this.toast(r.text, r.sick ? 'bad' : 'good');
     } else if (sl.id === 'painkiller' || sl.id === 'antibiotic' || sl.id === 'stomach_pill') {
       const t = takePill(s, sl.id);
@@ -1705,7 +1753,33 @@ export class Engine {
   }
   debugSteps = 1;
   /** 看全圖時暫停 */
-  paused = false;
+  private _paused = false;
+  /** 看地圖時暫停：遊戲和聲音都停 */
+  get paused() {
+    return this._paused;
+  }
+  set paused(v: boolean) {
+    this._paused = v;
+    sound.setPaused(v);
+  }
+  debugWeather(k: WeatherKind) {
+    this.weather.set(k, true);
+    return this.weather.kind;
+  }
+  debugAudio() {
+    return { ...sound.debug(), music: this.music, weather: this.weather.kind, rain: +this.weather.rain.toFixed(2), fog: +this.weather.fog.toFixed(2), temp: +this.surv.temp.toFixed(2) };
+  }
+  weather!: Weather;
+  private music: Track = 'wild';
+  private chaseHold = 0;
+  private groanT = 3;
+  private sfxStepT = 0;
+  /** 播音效；x,z 給了就依距離變小聲 */
+  private play(name: Sfx, x?: number, z?: number) {
+    if (!this.playing) return;
+    const d = x === undefined ? 0 : Math.hypot(x - this.px, (z ?? 0) - this.pz);
+    sound.sfx(name, d);
+  }
 
   /** 全圖用：玩家位置、搜過的地方、營地 */
   mapSnapshot() {
@@ -1776,6 +1850,7 @@ export class Engine {
         this.day++;
       }
       this.updatePlayer(dt);
+      this.weather.update(gdt, dt, SECONDS_PER_HOUR, this.px, this.pz, !!this.houseAt(this.px, this.pz));
       this.updateSurvival(gdt);
       if (!this.sleep) this.burnLight(dt);
       this.camp.update(gdt, this.clockT);
@@ -1802,6 +1877,7 @@ export class Engine {
 
     updateDoors(this.town.doors, dt);
     this.updateThreats(dt);
+    this.updateAudio(dt);
     this.updateLights(dt);
     this.updateSky();
     this.placeCamera(false, dt);
@@ -1910,6 +1986,61 @@ export class Engine {
     this.nearDoor = this.target?.kind === 'door' ? this.target.door : null;
   }
 
+  /** 音樂：被追 > 夜晚 > 小鎮 > 白天荒野；也處理雨聲、風聲、殭屍低吼、腳步 */
+  private updateAudio(dt: number) {
+    if (!this.playing) {
+      // 標題畫面放白天荒野
+      this.music = 'wild';
+      sound.play('wild');
+      sound.ambient('rain', 0);
+      sound.ambient('wind', 0);
+      return;
+    }
+    const s = this.surv;
+    let chasing = false;
+    let nearest = 99;
+    for (const z of this.zombies) {
+      if (!z.alive || z.gone) continue;
+      const d = Math.hypot(z.x - this.px, z.z - this.pz);
+      if (z.alert && d < 22) chasing = true;
+      if (d < nearest) nearest = d;
+    }
+    if (s.dead) chasing = false;
+    // 被追時馬上換；甩掉後再等 8 秒才換回來，不會一直切
+    if (chasing) this.chaseHold = 8;
+    else this.chaseHold = Math.max(0, this.chaseHold - dt);
+    let want: Track;
+    if (this.chaseHold > 0) want = 'chase';
+    else if (this.isNight() || this.hour < 5.5) want = 'night';
+    else if (regionName(this.px, this.pz).startsWith('小鎮')) want = 'town';
+    else want = 'wild';
+    if (want !== this.music) this.music = want;
+    sound.play(this.music);
+
+    const inside = !!this.houseAt(this.px, this.pz);
+    const w = this.weather;
+    sound.ambient('rain', w.rain * (inside ? 0.45 : 1));
+    sound.ambient('wind', Math.max(0, w.wind - 0.15) * (inside ? 0.4 : 1));
+
+    // 附近殭屍偶爾低吼
+    this.groanT -= dt;
+    if (this.groanT <= 0) {
+      this.groanT = 3 + this.rnd() * 5;
+      if (nearest < 18 && !s.dead) {
+        const z = this.zombies.filter((q) => q.alive && !q.gone).sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))[0];
+        if (z) this.play('groan', z.x, z.z);
+      }
+    }
+    // 腳步聲
+    if (this.moveSpeed > 0.6 && !s.dead && !this.sleep) {
+      this.sfxStepT -= dt * (this.moveSpeed > 4.4 ? 1.6 : 1);
+      if (this.sfxStepT <= 0) {
+        this.sfxStepT = 0.42;
+        this.play('step');
+      }
+    }
+  }
+
   private regrow() {
     const now = this.absHour();
     for (const [id, st] of this.nodeState) {
@@ -1953,6 +2084,7 @@ export class Engine {
       lit: this.survLit,
       hour: this.hour,
       sleep: this.sleep ? this.sleep.quality : 0,
+      weather: this.weather.tempOffset(),
     };
     // 睡覺時一幀可能跳很多秒，切小段算比較準
     let left = gdt;
@@ -1971,6 +2103,11 @@ export class Engine {
 
   private updateSky() {
     const s = sampleSky(this.hour, this.sky);
+    if (this.playing) {
+      const h = this.hour;
+      const nightness = h >= 19.5 || h < 5 ? 1 : h >= 18 ? (h - 18) / 1.5 : h < 6.5 ? 1 - (h - 5) / 1.5 : 0;
+      tintSky(this.weather, s, nightness);
+    }
     (this.scene.fog as THREE.FogExp2).color.copy(s.fog);
     (this.scene.fog as THREE.FogExp2).density = s.density;
     this.scene.background = s.sky;
@@ -2050,6 +2187,10 @@ export class Engine {
       threat: this.zombies.filter((z) => z.alive && z.alert && Math.hypot(z.x - this.px, z.z - this.pz) < 25).length,
       hits: this.hits,
       shades: this.shades.filter((x) => x.alpha > 0.2).length,
+      weather: this.weather.kind,
+      weatherLabel: WEATHER_LABEL[this.weather.kind],
+      weatherIcon: WEATHER_ICON[this.weather.kind],
+      music: this.music,
     });
   }
 

@@ -371,6 +371,8 @@ export interface TickContext {
   /** 身邊有光（白天、路燈、營火）*/
   lit: boolean;
   hour: number;
+  /** 天氣讓戶外變冷多少度（下雨、刮風是負的）*/
+  weather?: number;
   /** 0 沒睡；1 床；0.6 草蓆 */
   sleep: number;
 }
@@ -441,7 +443,7 @@ export function tickSurvival(s: SurvivorState, dt: number, c: TickContext): Tick
   else s.energy = clamp(s.energy - (c.running ? 0.17 : 0.065) * dt - (s.temp < 35.5 ? 0.06 * dt : 0));
 
   // 體溫：環境冷就慢慢降，有營火、室內就回暖。發炎會發燒。
-  const amb = ambientTemp(c.hour, c.inside, c.nearFire) + (c.running ? 3 : 0) + (asleep && c.sleep >= 1 ? 6 : 0);
+  const amb = ambientTemp(c.hour, c.inside, c.nearFire) + (c.inside || c.nearFire ? 0 : c.weather ?? 0) + (c.running ? 3 : 0) + (asleep && c.sleep >= 1 ? 6 : 0);
   const fever = totalInfection(s) * 2.6;
   if (amb < 12) {
     s.temp -= (12 - amb) * 0.0045 * dt;
