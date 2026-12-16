@@ -25,24 +25,27 @@ const T = {
   fridge: [['apple', 0.7, 1, 2], ['soda', 0.5, 1, 2], ['bottled_water', 0.55, 1, 2], ['chocolate', 0.25]] as Roll[],
   kitchen: [['crackers', 0.55], ['beans', 0.5, 1, 2], ['rice', 0.35], ['bottle', 0.6], ['knife', 0.15]] as Roll[],
   cashier: [['chocolate', 0.6, 1, 2], ['coffee', 0.4], ['jerky', 0.3]] as Roll[],
-  wardrobe: [['cloth', 0.9, 1, 3], ['cloth', 0.3]] as Roll[],
+  wardrobe: [['cloth', 0.9, 1, 3], ['cloth', 0.3], ['battery', 0.3]] as Roll[],
   bathroom: [['rag', 0.7, 1, 2], ['painkiller', 0.5], ['alcohol', 0.6]] as Roll[],
   pharmacy: [['painkiller', 0.8, 1, 3], ['antibiotic', 0.6, 1, 2], ['stomach_pill', 0.6, 1, 2]] as Roll[],
   medical: [['bandage', 0.85, 2, 3], ['suture', 1], ['alcohol', 1], ['rag', 0.4, 1, 2]] as Roll[],
-  evidence: [['painkiller', 0.5], ['knife', 0.4], ['cloth', 0.4]] as Roll[],
-  tools: [['saw', 0.65], ['knife', 0.45], ['nails', 0.6, 1, 3]] as Roll[],
-  hardware: [['nails', 0.9, 2, 4], ['alcohol', 0.3], ['bottle', 0.5, 1, 2]] as Roll[],
+  evidence: [['painkiller', 0.5], ['knife', 0.4], ['ammo_9mm', 0.8, 6, 12], ['battery', 0.4]] as Roll[],
+  tools: [['saw', 0.65], ['knife', 0.45], ['nails', 0.6, 1, 3], ['crowbar', 0.6], ['hammer', 0.6]] as Roll[],
+  hardware: [['nails', 0.9, 2, 4], ['hammer', 0.85], ['battery', 0.8, 1, 3], ['flashlight', 0.4], ['alcohol', 0.3], ['bottle', 0.5, 1, 2]] as Roll[],
   lumber: [['plank', 0.9, 2, 4], ['log', 0.5, 1, 2]] as Roll[],
   nailbox: [['nails', 1, 3, 5]] as Roll[],
   cans: [['beans', 0.9, 2, 3], ['rice', 0.6, 1, 2], ['crackers', 0.4]] as Roll[],
   snacks: [['crackers', 0.8, 1, 2], ['chocolate', 0.7, 1, 2], ['jerky', 0.6, 1, 2]] as Roll[],
   drinks: [['bottled_water', 0.9, 2, 3], ['soda', 0.7, 1, 2], ['coffee', 0.6, 1, 2]] as Roll[],
-  parts: [['nails', 0.6, 1, 2], ['cloth', 0.5, 1, 2], ['rag', 0.3]] as Roll[],
+  parts: [['nails', 0.6, 1, 2], ['crowbar', 0.7], ['battery', 0.4], ['cloth', 0.5, 1, 2], ['rag', 0.3]] as Roll[],
   grain: [['rice', 0.9, 1, 3], ['beans', 0.5]] as Roll[],
   clinicDesk: [['painkiller', 0.5], ['bandage', 0.5], ['bottled_water', 0.4]] as Roll[],
-  officeDesk: [['coffee', 0.6], ['crackers', 0.4], ['chocolate', 0.3]] as Roll[],
+  officeDesk: [['coffee', 0.6], ['crackers', 0.4], ['chocolate', 0.3], ['battery', 0.5, 1, 2], ['ammo_9mm', 0.4, 4, 8]] as Roll[],
   tyreBox: [['nails', 0.5, 1, 2], ['cloth', 0.6, 1, 2], ['rag', 0.4]] as Roll[],
-  car: [['bottled_water', 0.35], ['crackers', 0.3], ['cloth', 0.35], ['rag', 0.25], ['painkiller', 0.15], ['bottle', 0.3]] as Roll[],
+  car: [['bottled_water', 0.35], ['crackers', 0.3], ['cloth', 0.35], ['rag', 0.25], ['painkiller', 0.15], ['bottle', 0.3], ['battery', 0.15], ['ammo_9mm', 0.08, 3, 6]] as Roll[],
+  // 上鎖的箱子：要撬棍
+  ironChest: [['nail_bat', 1], ['shells', 0.8, 3, 5], ['battery', 0.8, 2, 3], ['bandage', 0.6, 2, 3], ['flashlight', 0.5]] as Roll[],
+  gunSafe: [['pistol', 1], ['ammo_9mm', 1, 16, 24], ['shotgun', 0.75], ['shells', 1, 6, 8]] as Roll[],
 };
 
 /** 依家具名稱決定可以做什麼 */
@@ -73,7 +76,7 @@ function classify(kind: string, name: string): { kind: SpotKind; table?: Roll[];
   if (name === '掛號櫃台') return { kind: 'container', table: T.clinicDesk };
   if (name === '值班台' || name === '辦公桌') return { kind: 'container', table: T.officeDesk };
   if (name === '輪胎工具箱') return { kind: 'container', table: T.tyreBox };
-  if (kind === 'chest') return { kind: 'locked' };
+  if (kind === 'chest') return { kind: 'locked', table: name === '槍械保險箱' ? T.gunSafe : T.ironChest };
   return { kind: 'nothing' };
 }
 

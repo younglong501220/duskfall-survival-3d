@@ -6,9 +6,11 @@ import { START_POS, WORLD_HALF, regionName } from './layout';
 import { QUALITY_SPECS, qualityStore, type Quality } from './quality';
 import { mulberry32 } from './rng';
 import { readSave, writeSave, type SaveData } from './save';
-import { buildTown, updateDoors, type Door, type Town } from './town';
+import { BOARD_HP, DOOR_HP, MAX_BOARDS, WIN_HP, buildTown, showBoards, updateDoors, type Door, type House, type Town, type Win } from './town';
 import { buildWilds, updateTreeCutaway, type Wilds } from './wilds';
-import { Zombie, defaultZombieSpawns, updateZombies } from './zombies';
+import { Zombie, defaultZombieSpawns, hurtZombie, respawnSpots, updateZombies, type Noise, type Portal, type ZombieWorld } from './zombies';
+import { Shade, updateShades, type ShadeWorld } from './shadows';
+import { WEAPONS, WEAPON_NAME, weaponOf, type Weapon } from './weapons';
 import { Camp, FIRE_MAX, FUEL_VALUE, type StructKind, type Structure } from './camp';
 import { RECIPES, ROAST, craft as doCraft, cookResult, type Station } from './crafting';
 import { GATHER, gatherReach } from './gather';
@@ -16,6 +18,7 @@ import { itemDef } from './items';
 import { SPOTS, rollLoot, spotReach, type Spot } from './loot';
 import {
   PART_IDS,
+  PART_NAME,
   addItem,
   bottleBack,
   canRun,
@@ -26,6 +29,7 @@ import {
   newSurvivor,
   normalizeSurvivor,
   removeItem,
+  rollZombieInfection,
   speedFactor,
   statuses,
   takePill,
@@ -37,6 +41,7 @@ import {
   type Status,
   type SurvivorState,
   type TreatAction,
+  type WoundType,
 } from './survival';
 import { nearestNode, refreshNode, type ResourceNode } from './wilds';
 import { clearSave } from './save';
@@ -53,6 +58,24 @@ export interface CampInfo {
   pot: { id: number; ready: boolean } | null;
 }
 
+export interface WeaponHud {
+  id: string;
+  icon: string;
+  name: string;
+  gun: boolean;
+  mag: number;
+  magMax: number;
+  reserve: number;
+  reloading: number;
+}
+
+export interface LightHud {
+  kind: 'flashlight' | 'torch';
+  on: boolean;
+  /** 剩多少（0–1）*/
+  pct: number;
+}
+
 export interface HudState {
   day: number;
   clock: string;
@@ -67,6 +90,17 @@ export interface HudState {
   sleeping: boolean;
   stations: { workbench: boolean; fire: boolean };
   camp: CampInfo;
+  // ---- 第三階段 ----
+  weapon: WeaponHud;
+  light: LightHud | null;
+  /** 第二個按鈕：釘木板 */
+  board: ActionInfo | null;
+  /** 附近正在追你的殭屍 */
+  threat: number;
+  /** 被打中的次數（畫面閃紅用）*/
+  hits: number;
+  /** 暗影怪現形中 */
+  shades: number;
 }
 
 export type PanelRequest = { kind: 'camp' } | { kind: 'craft' } | { kind: 'body' };
@@ -75,14 +109,34 @@ type Target =
   | { kind: 'door'; door: Door }
   | { kind: 'spot'; spot: Spot }
   | { kind: 'node'; node: ResourceNode }
-  | { kind: 'struct'; s: Structure };
+  | { kind: 'struct'; s: Structure }
+  | { kind: 'win'; w: Win };
 
 interface Busy {
   label: string;
   t: number;
   total: number;
   done: () => void;
+  /** 做到一半時（敲釘子的聲音）*/
+  tick?: (t: number) => void;
 }
+
+const PART_WEIGHTS: [PartId, number][] = [
+  ['l_forearm', 18],
+  ['r_forearm', 18],
+  ['l_upper_arm', 8],
+  ['r_upper_arm', 8],
+  ['neck', 7],
+  ['head', 4],
+  ['torso', 12],
+  ['groin', 2],
+  ['l_thigh', 5],
+  ['r_thigh', 5],
+  ['l_shin', 6],
+  ['r_shin', 6],
+  ['l_foot', 1],
+  ['r_foot', 1],
+];
 
 const WALK = 3.0;
 const RUN = 6.2;
@@ -143,10 +197,29 @@ export class Engine {
   private sleep: { quality: number; where: string } | null = null;
   private regrowTimer = 0;
   private clockT = 0;
+  private shadeMsgT = -99;
   private hitT = 0;
   onToast: (text: string, tone?: 'good' | 'bad' | 'info') => void = () => {};
   onPanel: (p: PanelRequest) => void = () => {};
   onDeath: (cause: string, day: number) => void = () => {};
+
+  // ---- 第三階段：威脅與光照 ----
+  private noises: Noise[] = [];
+  private shades: Shade[] = [];
+  private atkT = 0;
+  private swing: { w: Weapon; t: number } | null = null;
+  private reloadT: { id: string; t: number; total: number } | null = null;
+  private stepT = 0;
+  private spawnDay = 1;
+  private hits = 0;
+  private warnT = 0;
+  private flash = new THREE.SpotLight(0xfff1d6, 0, 30, 0.44, 0.5, 1.1);
+  private torchLight = new THREE.PointLight(0xff9a3c, 0, 13, 1.4);
+  private torchMesh = new THREE.Group();
+  private muzzle = new THREE.PointLight(0xffc070, 0, 14, 1.5);
+  private muzzleT = 0;
+  private shake = 0;
+  private zworld!: ZombieWorld;
 
   constructor(private host: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -175,6 +248,23 @@ export class Engine {
     this.player = new AnimatedCharacter('survivor', 1.78);
     this.player.play('Idle', 0);
     this.scene.add(this.player.group);
+    // 手電筒：從胸口往前照
+    this.flash.position.set(0, 1.35, 0.25);
+    this.flash.target.position.set(0, 0.2, 9);
+    this.player.group.add(this.flash, this.flash.target);
+    // 火把：拿在右手
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.55, 6), new THREE.MeshStandardMaterial({ color: 0x5a3a20, roughness: 0.9 }));
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.22, 8), new THREE.MeshBasicMaterial({ color: 0xffb040 }));
+    flame.position.y = 0.36;
+    flame.name = 'flame';
+    this.torchMesh.add(stick, flame);
+    this.torchMesh.position.set(-0.32, 1.05, 0.28);
+    this.torchMesh.rotation.x = 0.35;
+    this.torchMesh.visible = false;
+    this.torchLight.position.set(-0.32, 1.6, 0.3);
+    this.player.group.add(this.torchMesh, this.torchLight);
+    this.muzzle.position.set(0.15, 1.3, 0.7);
+    this.player.group.add(this.muzzle);
 
     this.applyQuality(qualityStore.get());
     qualityStore.subscribe((q) => this.applyQuality(q));
@@ -193,6 +283,7 @@ export class Engine {
     document.addEventListener('visibilitychange', this.onHidden);
     window.addEventListener('pagehide', this.onPageHide);
 
+    this.zworld = this.makeZombieWorld();
     this.spawnZombies(defaultZombieSpawns());
     this.placeCamera(true);
     // 測試用：在主控台可以用 __duskfall 看狀態
@@ -211,9 +302,20 @@ export class Engine {
       this.prot = save.player.rot;
       this.camYaw = save.camYaw;
       this.camDist = Math.min(MAX_DIST, Math.max(MIN_DIST, save.camDist || 15));
-      for (const d of this.town.doors) d.open = !!save.doors[d.id];
-      this.spawnZombies(save.zombies.length ? (save.zombies as { kind: Zombie['kind']; x: number; z: number }[]) : defaultZombieSpawns());
       this.resetWorld();
+      for (const d of this.town.doors) d.open = !!save.doors[d.id];
+      this.spawnZombies(save.zombies.length ? (save.zombies as { kind: Zombie['kind']; x: number; z: number; hp?: number }[]) : defaultZombieSpawns());
+      for (const d of this.town.doors) {
+        const st = save.doorState?.[d.id];
+        if (st) [d.hp, d.bar, d.bhp, d.broken] = st;
+        this.refreshPortal({ kind: 'door', d });
+      }
+      for (const w of this.town.windows) {
+        const st = save.winState?.[w.id];
+        if (st) [w.hp, w.bar, w.bhp, w.broken] = st;
+        this.refreshPortal({ kind: 'win', w });
+      }
+      this.spawnDay = save.spawnDay ?? save.day;
       this.surv = normalizeSurvivor(save.surv);
       if (this.surv.dead) this.surv = newSurvivor();
       for (const [id, left, regrowAt] of save.nodes ?? []) {
@@ -235,11 +337,20 @@ export class Engine {
       this.prot = Math.PI;
       this.camYaw = 0.35;
       this.camDist = 15;
-      for (const d of this.town.doors) d.open = false;
+      this.spawnDay = 1;
       this.spawnZombies(defaultZombieSpawns());
     }
     this.busy = null;
     this.sleep = null;
+    this.swing = null;
+    this.reloadT = null;
+    this.noises = [];
+    this.hits = 0;
+    for (const sh of this.shades) {
+      this.scene.remove(sh.char.group);
+      sh.dispose();
+    }
+    this.shades = [];
     this.playing = true;
     this.player.play('Idle', 0);
     this.placeCamera(true);
@@ -257,6 +368,32 @@ export class Engine {
     this.nodeState.clear();
     this.containers.clear();
     this.camp.clear();
+    for (const d of this.town.doors) {
+      d.open = false;
+      d.hp = DOOR_HP;
+      d.bar = 0;
+      d.bhp = 0;
+      d.broken = false;
+      this.refreshPortal({ kind: 'door', d });
+    }
+    for (const w of this.town.windows) {
+      w.hp = WIN_HP;
+      w.bar = 0;
+      w.bhp = 0;
+      w.broken = false;
+      this.refreshPortal({ kind: 'win', w });
+    }
+  }
+
+  /** 門窗的樣子跟著狀態更新：木板、破玻璃、撞壞的門 */
+  private refreshPortal(p: Portal) {
+    if (p.kind === 'door') {
+      showBoards(p.d.boards, p.d.bar);
+      p.d.pivot.visible = !p.d.broken;
+    } else {
+      showBoards(p.w.boards, p.w.bar);
+      p.w.glass.visible = !p.w.broken;
+    }
   }
 
   /** 遊戲開始後經過的小時數（長回來用）*/
@@ -276,8 +413,12 @@ export class Engine {
     if (this.surv.dead) return false;
     const containers: Record<string, Slot[]> = {};
     this.containers.forEach((v, k) => (containers[k] = v));
+    const doorState: Record<string, [number, number, number, boolean]> = {};
+    for (const d of this.town.doors) if (d.hp < DOOR_HP || d.bar || d.broken) doorState[d.id] = [Math.round(d.hp), d.bar, Math.round(d.bhp), d.broken];
+    const winState: Record<string, [number, number, number, boolean]> = {};
+    for (const w of this.town.windows) if (w.hp < WIN_HP || w.bar || w.broken) winState[w.id] = [Math.round(w.hp), w.bar, Math.round(w.bhp), w.broken];
     const ok = writeSave({
-      v: 2,
+      v: 3,
       savedAt: Date.now(),
       day: this.day,
       hour: this.hour,
@@ -285,25 +426,33 @@ export class Engine {
       camYaw: this.camYaw,
       camDist: this.camDist,
       doors,
-      zombies: this.zombies.map((z) => ({ kind: z.kind, x: Math.round(z.x * 10) / 10, z: Math.round(z.z * 10) / 10 })),
+      zombies: this.zombies.filter((z) => z.alive && !z.gone).map((z) => ({ kind: z.kind, x: Math.round(z.x * 10) / 10, z: Math.round(z.z * 10) / 10, hp: Math.round(z.hp) })),
       surv: this.surv,
       nodes: [...this.nodeState.entries()].map(([id, v]) => [id, v.left, Math.round(v.regrowAt * 100) / 100]),
       containers,
       camp: this.camp.toSave(),
+      doorState,
+      winState,
+      spawnDay: this.spawnDay,
     });
     return ok;
   }
 
-  private spawnZombies(list: { kind: Zombie['kind']; x: number; z: number }[]) {
+  private spawnZombies(list: { kind: Zombie['kind']; x: number; z: number; hp?: number }[]) {
     for (const z of this.zombies) {
       this.scene.remove(z.char.group);
       z.char.dispose();
     }
-    this.zombies = list.map((s) => {
-      const z = new Zombie(s.kind, s.x, s.z, this.rnd);
+    this.zombies = [];
+    this.addZombies(list);
+  }
+
+  private addZombies(list: { kind: Zombie['kind']; x: number; z: number; hp?: number }[]) {
+    for (const s of list) {
+      const z = new Zombie(s.kind, s.x, s.z, this.rnd, s.hp);
       this.scene.add(z.char.group);
-      return z;
-    });
+      this.zombies.push(z);
+    }
   }
 
   // ---------- 畫質 ----------
@@ -345,12 +494,19 @@ export class Engine {
     const k = e.key.toLowerCase();
     this.keys.add(k);
     if ((k === 'f' || k === ' ') && !e.repeat) this.pressAction();
+    if (k === 'j' && !e.repeat) this.attack();
+    if (k === 'r' && !e.repeat) this.reload();
+    if (k === 'l' && !e.repeat) this.toggleLight();
+    if (k === 'g' && !e.repeat) this.pressBoard();
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
   };
   private onKeyUp = (e: KeyboardEvent) => this.keys.delete(e.key.toLowerCase());
   private onBlur = () => this.keys.clear();
+  private click: { id: number; x: number; y: number; t: number } | null = null;
   private onPointerDown = (e: PointerEvent) => {
     this.drag.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    // 滑鼠左鍵點一下（沒拖曳）= 攻擊
+    if (e.pointerType === 'mouse' && e.button === 0) this.click = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
     this.renderer.domElement.setPointerCapture?.(e.pointerId);
     if (this.drag.size === 2) this.pinchDist = this.pointerSpread();
   };
@@ -370,6 +526,9 @@ export class Engine {
     }
   };
   private onPointerUp = (e: PointerEvent) => {
+    const c = this.click;
+    if (c && c.id === e.pointerId && performance.now() - c.t < 280 && Math.hypot(e.clientX - c.x, e.clientY - c.y) < 7) this.attack();
+    this.click = null;
     this.drag.delete(e.pointerId);
     this.pinchDist = 0;
   };
@@ -446,6 +605,11 @@ export class Engine {
       const dist = Math.hypot(d.pos.x - px, d.pos.z - pz);
       if (dist < 2.3) consider({ kind: 'door', door: d }, dist + 0.25);
     }
+    for (const w of this.town.windows) {
+      if (Math.abs(w.pos.x - px) > 2.5 || Math.abs(w.pos.z - pz) > 2.5) continue;
+      const dist = Math.hypot(w.pos.x - px, w.pos.z - pz);
+      if (dist < 1.9) consider({ kind: 'win', w }, dist + 0.6);
+    }
     for (const sp of SPOTS) {
       if (Math.abs(sp.x - px) > 4 || Math.abs(sp.z - pz) > 4) continue;
       if (sp.house && inHouse?.spec.id !== sp.house) continue;
@@ -474,7 +638,13 @@ export class Engine {
     const s = this.surv;
     switch (t.kind) {
       case 'door':
+        if (t.door.bar > 0) return { icon: '🪚', label: `拆木板（${t.door.bar} 塊）`, enabled: true };
+        if (t.door.broken) return { icon: '🚪', label: '門被撞壞了', enabled: false };
         return { icon: '🚪', label: t.door.open ? '關門' : '開門', enabled: true };
+      case 'win':
+        if (t.w.bar > 0) return { icon: '🪚', label: `拆木板（${t.w.bar} 塊）`, enabled: true };
+        if (t.w.broken) return { icon: '🪟', label: '爬過破窗', enabled: true };
+        return { icon: '🪟', label: '窗戶', enabled: false };
       case 'node': {
         const g = GATHER[t.node.kind];
         if (g.tool && !hasItem(s, g.tool)) return { icon: g.icon, label: `${g.verb}（要${itemDef(g.tool).name}）`, enabled: false };
@@ -494,7 +664,12 @@ export class Engine {
         if (sp.kind === 'water') return { icon: '🫙', label: `${sp.name}裝水`, enabled: hasItem(s, 'bottle') };
         if (sp.kind === 'bed') return { icon: '🛏️', label: '睡覺', enabled: true };
         if (sp.kind === 'workbench') return { icon: '🔨', label: sp.name, enabled: true };
-        if (sp.kind === 'locked') return { icon: '🔒', label: `${sp.name}（鎖著）`, enabled: false };
+        if (sp.kind === 'locked') {
+          const left = this.containers.get(sp.id);
+          if (left) return left.length ? { icon: '🔍', label: `搜${sp.name}`, enabled: true } : { icon: '📦', label: `${sp.name}（空了）`, enabled: false };
+          if (hasItem(s, 'crowbar')) return { icon: '🪛', label: `撬開${sp.name}`, enabled: true };
+          return { icon: '🔒', label: `${sp.name}（鎖著）`, enabled: false };
+        }
         return null;
       }
     }
@@ -512,7 +687,14 @@ export class Engine {
     const s = this.surv;
     switch (t.kind) {
       case 'door':
+        if (t.door.bar > 0) return this.unboard({ kind: 'door', d: t.door });
+        if (t.door.broken) return;
         t.door.open = !t.door.open;
+        this.noise(t.door.pos.x, t.door.pos.z, 4);
+        return;
+      case 'win':
+        if (t.w.bar > 0) return this.unboard({ kind: 'win', w: t.w });
+        if (t.w.broken) return this.climbWindow(t.w);
         return;
       case 'node':
         return this.gather(t.node);
@@ -536,7 +718,19 @@ export class Engine {
           this.onPanel({ kind: 'craft' });
           return;
         }
-        if (sp.kind === 'locked') return this.toast('箱子鎖住了，要找撬棍才打得開', 'info');
+        if (sp.kind === 'locked') {
+          if (this.containers.has(sp.id)) return this.search(sp);
+          if (!hasItem(s, 'crowbar')) return this.toast('箱子鎖住了，要找撬棍才打得開（修車廠、工作坊可能有）', 'info');
+          this.prot = Math.atan2(sp.x - this.px, sp.z - this.pz);
+          this.noise(sp.x, sp.z, 10);
+          this.startBusy(`撬開${sp.name}`, 2.4, 'Duck', () => {
+            this.containers.set(sp.id, rollLoot(sp));
+            this.noise(sp.x, sp.z, 12);
+            this.toast(`撬開了${sp.name}！`, 'good');
+            this.search(sp, true);
+          });
+          return;
+        }
       }
     }
   }
@@ -548,7 +742,10 @@ export class Engine {
       if (g.tool === 'stone_axe') return this.toast('要石斧才能砍樹：細枝 ×2＋燧石 ×1 就能做', 'info');
       if (g.tool === 'stone_pick') return this.toast('要石鎬才能敲石頭：細枝 ×2＋燧石 ×2 就能做', 'info');
     }
-    if (t.kind === 'spot' && t.spot.kind === 'container') return this.toast('這裡已經搜光了', 'info');
+    if (t.kind === 'spot' && (t.spot.kind === 'container' || (t.spot.kind === 'locked' && this.containers.has(t.spot.id)))) return this.toast('這裡已經搜光了', 'info');
+    if (t.kind === 'spot' && t.spot.kind === 'locked') return this.toast('箱子鎖住了，要找撬棍才打得開（修車廠、工作坊可能有）', 'info');
+    if (t.kind === 'win') return this.toast('窗戶可以用鐵鎚＋木板＋鐵釘封起來（按 🔨 釘木板）', 'info');
+    if (t.kind === 'door' && t.door.broken) return this.toast('門被撞壞了，可以用木板把門口釘起來', 'info');
   }
 
   pressAction() {
@@ -559,16 +756,18 @@ export class Engine {
     this.interact();
   }
 
-  private startBusy(label: string, time: number, anim: string, done: () => void) {
-    this.busy = { label, t: 0, total: time, done };
+  private startBusy(label: string, time: number, anim: string, done: () => void, model: string | null = anim === 'Slash' ? 'Axe' : null, tick?: (t: number) => void) {
+    this.busy = { label, t: 0, total: time, done, tick };
     this.moveSpeed = 0;
-    if (anim === 'Slash') this.player.showWeapon('Axe');
+    this.swing = null;
+    this.reloadT = null;
+    this.player.showWeapon(model);
     this.player.play(anim, 0.15, anim === 'Duck' ? 1.4 : 1);
   }
 
   private endBusy() {
     this.busy = null;
-    this.player.showWeapon(null);
+    this.player.showWeapon(weaponOf(this.surv.equip).model);
   }
 
   private gather(n: ResourceNode) {
@@ -603,8 +802,9 @@ export class Engine {
     });
   }
 
-  private search(sp: Spot) {
-    this.startBusy(`搜${sp.name}`, sp.id.startsWith('car:') ? 1.2 : 0.8, 'Duck', () => {
+  private search(sp: Spot, now = false) {
+    const run = (label: string, t: number, anim: string, done: () => void) => (now ? done() : this.startBusy(label, t, anim, done));
+    run(`搜${sp.name}`, sp.id.startsWith('car:') ? 1.2 : 0.8, 'Duck', () => {
       const s = this.surv;
       let items = this.containers.get(sp.id);
       if (!items) items = rollLoot(sp);
@@ -630,9 +830,650 @@ export class Engine {
 
   private hurt(part: PartId, type: 'scratch' | 'laceration' | 'bite', text: string) {
     inflictWound(this.surv, part, type);
-    this.hitT = 0.6;
-    this.player.play('HitReact', 0.1);
+    // 正在揮武器就不打斷，讓玩家能還手
+    if (!this.swing) {
+      this.hitT = 0.6;
+      this.player.playOnce('HitReact', 0.1);
+    }
     this.toast(`${text}（打開 🩺 身體處理）`, 'bad');
+  }
+
+  // ---------- 第三階段：聲音、殭屍、戰鬥、門窗、照明 ----------
+
+  /** 發出聲音：附近的殭屍會過來看 */
+  private noise(x: number, z: number, r: number) {
+    this.noises.push({ x, z, r, t: 0.6 });
+  }
+
+  private isNight() {
+    return this.hour >= 19.5 || this.hour < 5.5;
+  }
+
+  private makeZombieWorld(): ZombieWorld {
+    const eng = this;
+    return {
+      col: this.col,
+      px: 0,
+      pz: 0,
+      pHouse: null,
+      hidden: false,
+      sight: 16,
+      night: false,
+      noises: this.noises,
+      houseAt: (x, z) => this.houseAt(x, z),
+      rnd: this.rnd,
+      hitPlayer: (zb) => eng.zombieHit(zb),
+      bang: (zb, p) => eng.zombieBang(zb, p),
+      climbed: (_zb, w) => {
+        if (Math.hypot(w.pos.x - eng.px, w.pos.z - eng.pz) < 20) eng.toast('有殭屍從破窗爬進來了！', 'bad');
+      },
+    };
+  }
+
+  private pickPart(): PartId {
+    let total = 0;
+    for (const [, w] of PART_WEIGHTS) total += w;
+    let r = this.rnd() * total;
+    for (const [p, w] of PART_WEIGHTS) {
+      r -= w;
+      if (r <= 0) return p;
+    }
+    return 'torso';
+  }
+
+  /** 殭屍的攻擊打到玩家 */
+  private zombieHit(zb: Zombie) {
+    const s = this.surv;
+    if (s.dead) return;
+    if (this.sleep) this.wake();
+    if (this.busy) this.endBusy();
+    // 跑步中比較容易閃開
+    const dodge = this.moveSpeed > 4.4 ? 0.4 : 0.18;
+    if (this.rnd() < dodge) {
+      if (this.warnT <= 0) this.toast('閃開了殭屍的攻擊', 'info');
+      this.warnT = 2;
+      return;
+    }
+    this.hits++;
+    this.shake = 0.35;
+    s.sanity = Math.max(0, s.sanity - 2.5);
+    // 不是每一下都會留下傷口：大多是被推、被打到，有時才會抓傷或咬到
+    if (this.rnd() < 0.42) {
+      const part = this.pickPart();
+      const r = this.rnd();
+      const type: WoundType = r < 0.55 ? 'scratch' : r < 0.82 ? 'laceration' : 'bite';
+      s.health = Math.max(0, s.health - (type === 'bite' ? 7 : type === 'laceration' ? 5 : 3.5) * zb.dmg);
+      rollZombieInfection(s, type, this.rnd);
+      const verb = type === 'bite' ? '咬傷' : type === 'laceration' ? '撕開一道傷口' : '抓傷';
+      this.hurt(part, type, `${PART_NAME[part]}被殭屍${verb}了！`);
+    } else {
+      s.health = Math.max(0, s.health - 3 * zb.dmg);
+      if (!this.swing) {
+        this.hitT = 0.6;
+        this.player.playOnce('HitReact', 0.1);
+      }
+      this.changed();
+      if (this.warnT <= 0) {
+        this.toast('被殭屍打了一下！', 'bad');
+        this.warnT = 5;
+      }
+    }
+    if (s.health <= 0) this.die('被殭屍咬死了');
+  }
+
+  /** 殭屍撞門、拍窗 */
+  private zombieBang(zb: Zombie, p: Portal) {
+    const dmg = 12 * zb.dmg * (0.8 + this.rnd() * 0.4);
+    const pos = p.kind === 'door' ? p.d.pos : p.w.pos;
+    const near = Math.hypot(pos.x - this.px, pos.z - this.pz) < 22;
+    this.noise(pos.x, pos.z, 9);
+    let msg = '';
+    if (p.kind === 'win' && !p.w.broken) {
+      p.w.hp -= dmg;
+      if (p.w.hp <= 0) {
+        p.w.broken = true;
+        this.noise(pos.x, pos.z, 16);
+        msg = '窗戶玻璃被打破了！';
+      }
+    } else {
+      const o = p.kind === 'door' ? p.d : p.w;
+      if (o.bar > 0) {
+        o.bhp -= dmg;
+        if (o.bhp <= 0) {
+          o.bar--;
+          o.bhp = o.bar > 0 ? BOARD_HP : 0;
+          msg = o.bar > 0 ? `木板被撞斷一塊，還剩 ${o.bar} 塊` : '最後一塊木板也被撞斷了！';
+        }
+      } else if (p.kind === 'door') {
+        p.d.hp -= dmg;
+        if (p.d.hp <= 0) {
+          p.d.broken = true;
+          p.d.open = true;
+          this.noise(pos.x, pos.z, 18);
+          msg = '門被撞破了！';
+        }
+      }
+    }
+    this.refreshPortal(p);
+    if (near) {
+      if (this.sleep) this.wake('有東西在撞門窗，嚇醒了！');
+      if (msg) this.toast(msg, 'bad');
+      else if (this.warnT <= 0) {
+        this.toast(p.kind === 'door' ? '有殭屍在撞門！' : '有殭屍在拍窗戶！', 'bad');
+        this.warnT = 6;
+      }
+    }
+  }
+
+  /** 第二個按鈕：釘木板 */
+  private boardTarget(): Portal | null {
+    const t = this.target;
+    if (!t) return null;
+    if (t.kind === 'door' && (!t.door.open || t.door.broken || t.door.bar > 0)) return { kind: 'door', d: t.door };
+    if (t.kind === 'win') return { kind: 'win', w: t.w };
+    return null;
+  }
+
+  private boardInfo(): ActionInfo | null {
+    const p = this.boardTarget();
+    if (!p) return null;
+    const bar = p.kind === 'door' ? p.d.bar : p.w.bar;
+    if (bar >= MAX_BOARDS) return { icon: '🔨', label: '已經釘滿了', enabled: false };
+    const s = this.surv;
+    const ok = hasItem(s, 'hammer') && countItem(s, 'plank') >= 1 && countItem(s, 'nails') >= 1;
+    return { icon: '🔨', label: `釘木板 ${bar}/${MAX_BOARDS}`, enabled: ok };
+  }
+
+  pressBoard() {
+    if (!this.playing || this.surv.dead || this.sleep || this.busy) return;
+    const p = this.boardTarget();
+    const info = this.boardInfo();
+    if (!p || !info) return;
+    if (!info.enabled) {
+      const s = this.surv;
+      if (info.label === '已經釘滿了') return this.toast('最多釘三塊木板', 'info');
+      const miss: string[] = [];
+      if (!hasItem(s, 'hammer')) miss.push('鐵鎚');
+      if (countItem(s, 'plank') < 1) miss.push('木板');
+      if (countItem(s, 'nails') < 1) miss.push('鐵釘');
+      return this.toast(`釘木板要：${miss.join('、')}（五金行找得到）`, 'info');
+    }
+    const pos = p.kind === 'door' ? p.d.pos : p.w.pos;
+    if (p.kind === 'door' && p.d.open && !p.d.broken) p.d.open = false;
+    this.prot = Math.atan2(pos.x - this.px, pos.z - this.pz);
+    let hammered = 0;
+    this.noise(pos.x, pos.z, 18);
+    this.startBusy(
+      '釘木板',
+      2.6,
+      'Slash',
+      () => {
+        const s = this.surv;
+        if (!removeItem(s, 'plank', 1) || !removeItem(s, 'nails', 1)) return;
+        const o = p.kind === 'door' ? p.d : p.w;
+        o.bar = Math.min(MAX_BOARDS, o.bar + 1);
+        o.bhp = BOARD_HP;
+        this.refreshPortal(p);
+        this.toast(`釘好一塊木板（${o.bar}/${MAX_BOARDS}）。敲打聲可能引來殭屍`, 'good');
+      },
+      null,
+      (t) => {
+        if (t > 1.2 && hammered === 0) {
+          hammered = 1;
+          this.noise(pos.x, pos.z, 18);
+        }
+      },
+    );
+  }
+
+  private unboard(p: Portal) {
+    const fast = hasItem(this.surv, 'crowbar');
+    const pos = p.kind === 'door' ? p.d.pos : p.w.pos;
+    this.prot = Math.atan2(pos.x - this.px, pos.z - this.pz);
+    this.startBusy(fast ? '用撬棍拆木板' : '徒手拆木板', fast ? 1.2 : 3.2, 'Duck', () => {
+      const o = p.kind === 'door' ? p.d : p.w;
+      if (o.bar <= 0) return;
+      o.bar--;
+      o.bhp = o.bar > 0 ? BOARD_HP : 0;
+      this.refreshPortal(p);
+      const left = addItem(this.surv, 'plank', 1);
+      this.noise(pos.x, pos.z, 6);
+      this.toast(left ? '拆下一塊木板（背包滿了，丟在地上）' : '拆下一塊木板', 'info');
+    });
+  }
+
+  /** 從破窗爬進爬出 */
+  private climbWindow(w: Win) {
+    const inside = !!this.houseAt(this.px, this.pz);
+    const sgn = inside ? 1 : -1;
+    this.prot = Math.atan2(-w.out.x * sgn, -w.out.z * sgn) + Math.PI;
+    this.startBusy('爬窗', 1.1, 'Duck', () => {
+      // 碎玻璃可能割傷
+      if (this.rnd() < 0.15) this.hurt(this.rnd() < 0.5 ? 'l_forearm' : 'r_forearm', 'scratch', '爬窗時被碎玻璃刮到');
+      this.px = w.pos.x + w.out.x * 1.0 * sgn;
+      this.pz = w.pos.z + w.out.z * 1.0 * sgn;
+      this.noise(this.px, this.pz, 5);
+    });
+  }
+
+  // ---- 武器 ----
+  equip(id: string | null) {
+    const s = this.surv;
+    if (id && !hasItem(s, id)) return;
+    if (id && s.equip === id) id = null;
+    s.equip = id;
+    this.reloadT = null;
+    this.player.showWeapon(weaponOf(id).model);
+    this.toast(id ? `拿起了${WEAPON_NAME[id] ?? itemDef(id).name}` : '收起武器，改用拳頭', 'info');
+    // 拿起空槍又有子彈：直接裝彈
+    const w = weaponOf(id);
+    if (w.kind === 'gun' && (s.mag[w.id] ?? 0) <= 0 && countItem(s, w.ammo!) > 0) this.reload();
+    this.changed();
+  }
+
+  /** 前方扇形裡最近的殭屍 */
+  private aimTarget(range: number, arc: number): Zombie | null {
+    let best: Zombie | null = null;
+    let bd = Infinity;
+    const ph = this.houseAt(this.px, this.pz);
+    for (const z of this.zombies) {
+      if (!z.alive || z.gone) continue;
+      const dx = z.x - this.px;
+      const dz = z.z - this.pz;
+      const d = Math.hypot(dx, dz);
+      if (d > range) continue;
+      let diff = Math.atan2(dx, dz) - this.prot;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      if (Math.abs(diff) > arc) continue;
+      if (d > 1.2 && this.col.segmentBlocked(this.px, this.pz, z.x, z.z)) continue;
+      if (d <= 1.2 && this.houseAt(z.x, z.z) !== ph) continue;
+      const score = d + Math.abs(diff) * 2;
+      if (score < bd) {
+        bd = score;
+        best = z;
+      }
+    }
+    return best;
+  }
+
+  attack() {
+    if (!this.playing || this.surv.dead || this.sleep) return;
+    if (this.busy) return;
+    if (this.atkT > 0 || this.swing || this.reloadT) return;
+    const s = this.surv;
+    if (s.equip && !hasItem(s, s.equip)) s.equip = null;
+    const w = weaponOf(s.equip);
+    if (w.kind === 'gun') return this.shoot(w);
+    // 近戰：先轉向附近的殭屍
+    const t = this.aimTarget(w.range + 1.2, 1.3) ?? this.aimTarget(w.range + 0.6, Math.PI);
+    if (t) this.prot = Math.atan2(t.x - this.px, t.z - this.pz);
+    else {
+      const sh = this.nearestShade(w.range + 1);
+      if (sh) this.prot = Math.atan2(sh.x - this.px, sh.z - this.pz);
+    }
+    this.swing = { w, t: w.windup };
+    this.atkT = w.cd;
+    s.energy = Math.max(0, s.energy - 0.25);
+    this.player.playOnce(w.anim, 0.06, w.anim === 'Punch' ? 1.5 : 1.35);
+    this.hitT = Math.max(this.hitT, w.cd * 0.9);
+  }
+
+  private meleeHit(w: Weapon) {
+    const s = this.surv;
+    let hit = 0;
+    let killed = 0;
+    const tired = s.energy < 15 ? 0.7 : 1;
+    for (const z of this.zombies) {
+      if (!z.alive || z.gone) continue;
+      const dx = z.x - this.px;
+      const dz = z.z - this.pz;
+      const d = Math.hypot(dx, dz);
+      if (d > w.range + 0.3) continue;
+      let diff = Math.atan2(dx, dz) - this.prot;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      if (Math.abs(diff) > w.arc) continue;
+      if (this.houseAt(z.x, z.z) !== this.houseAt(this.px, this.pz) && this.col.segmentBlocked(this.px, this.pz, z.x, z.z)) continue;
+      hit++;
+      if (hurtZombie(z, w.dmg * tired * (0.85 + this.rnd() * 0.3), this.px, this.pz, w.knock ?? 0.3, this.zworld)) killed++;
+    }
+    for (const sh of this.shades) {
+      if (sh.leaving || sh.alpha < 0.3) continue;
+      if (Math.hypot(sh.x - this.px, sh.z - this.pz) > w.range + 0.6) continue;
+      sh.hp--;
+      hit++;
+      if (sh.hp <= 0) {
+        s.sanity = Math.min(100, s.sanity + 5);
+        this.toast('暗影散掉了……', 'info');
+      }
+    }
+    if (hit) {
+      this.noise(this.px, this.pz, w.noise);
+      if (w.wear) {
+        const r = useCharge(s, w.id);
+        if (r === 'broke') {
+          this.toast(`${itemDef(w.id).name}壞掉了`, 'bad');
+          if (!hasItem(s, w.id)) this.equip(null);
+        }
+      }
+    }
+    if (killed) this.toast(killed > 1 ? `打倒了 ${killed} 隻殭屍！` : '打倒了一隻殭屍', 'good');
+  }
+
+  private shoot(w: Weapon) {
+    const s = this.surv;
+    const mag = s.mag[w.id] ?? 0;
+    if (mag <= 0) {
+      if (countItem(s, w.ammo!) > 0) return this.reload();
+      this.atkT = 0.4;
+      return this.toast(`沒有${itemDef(w.ammo!).name}了`, 'bad');
+    }
+    s.mag[w.id] = mag - 1;
+    this.atkT = w.cd;
+    // 前方優先；前面沒有就轉向身邊最近的殭屍（手機上比較好打）
+    const t = this.aimTarget(w.range, 0.75) ?? this.aimTarget(Math.min(w.range, 12), Math.PI);
+    if (t) this.prot = Math.atan2(t.x - this.px, t.z - this.pz);
+    this.player.group.rotation.y = this.prot;
+    this.muzzleT = 0.07;
+    this.shake = w.pellets ? 0.3 : 0.15;
+    this.noise(this.px, this.pz, w.noise);
+    let killed = 0;
+    if (w.pellets) {
+      // 霰彈：前方錐形裡每隻殭屍都可能中好幾顆
+      for (const z of this.zombies) {
+        if (!z.alive || z.gone) continue;
+        const dx = z.x - this.px;
+        const dz = z.z - this.pz;
+        const d = Math.hypot(dx, dz);
+        if (d > w.range) continue;
+        let diff = Math.atan2(dx, dz) - this.prot;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        if (Math.abs(diff) > w.arc + 0.25 / Math.max(1, d)) continue;
+        if (this.col.segmentBlocked(this.px, this.pz, z.x, z.z)) continue;
+        let n = 0;
+        for (let i = 0; i < w.pellets; i++) if (this.rnd() < 0.92 - (d / w.range) * 0.7) n++;
+        if (n && hurtZombie(z, n * w.dmg, this.px, this.pz, (w.knock ?? 0.5) * (n / w.pellets), this.zworld)) killed++;
+      }
+    } else if (t) {
+      const d = Math.hypot(t.x - this.px, t.z - this.pz);
+      if (this.rnd() < 0.96 - (d / w.range) * 0.4) {
+        if (hurtZombie(t, w.dmg * (0.9 + this.rnd() * 0.25), this.px, this.pz, 0.25, this.zworld)) killed++;
+      }
+    }
+    // 槍聲會把暗影嚇散
+    for (const sh of this.shades) if (Math.hypot(sh.x - this.px, sh.z - this.pz) < 12) sh.hp--;
+    if (killed) this.toast(killed > 1 ? `打倒了 ${killed} 隻殭屍！` : '打倒了一隻殭屍', 'good');
+    else if (!t && !w.pellets && this.warnT <= 0) {
+      this.toast('槍聲傳得很遠……', 'info');
+      this.warnT = 4;
+    }
+    if (s.mag[w.id] === 0 && countItem(s, w.ammo!) > 0) this.reload();
+  }
+
+  reload() {
+    const s = this.surv;
+    const w = weaponOf(s.equip);
+    if (w.kind !== 'gun' || this.reloadT || this.busy || s.dead) return;
+    const mag = s.mag[w.id] ?? 0;
+    if (mag >= w.mag!) return;
+    if (countItem(s, w.ammo!) <= 0) return this.toast(`沒有${itemDef(w.ammo!).name}可以裝`, 'bad');
+    this.reloadT = { id: w.id, t: 0, total: w.reload! };
+  }
+
+  private finishReload() {
+    const r = this.reloadT!;
+    this.reloadT = null;
+    const s = this.surv;
+    const w = WEAPONS[r.id];
+    if (!w || s.equip !== r.id) return;
+    const mag = s.mag[w.id] ?? 0;
+    const take = Math.min(w.mag! - mag, countItem(s, w.ammo!));
+    if (take <= 0) return;
+    removeItem(s, w.ammo!, take);
+    s.mag[w.id] = mag + take;
+    this.changed();
+  }
+
+  private nearestShade(r: number): Shade | null {
+    let best: Shade | null = null;
+    let bd = r;
+    for (const sh of this.shades) {
+      if (sh.leaving || sh.alpha < 0.3) continue;
+      const d = Math.hypot(sh.x - this.px, sh.z - this.pz);
+      if (d < bd) {
+        bd = d;
+        best = sh;
+      }
+    }
+    return best;
+  }
+
+  // ---- 照明 ----
+  private lightSlot(kind: 'flashlight' | 'torch') {
+    let best: Slot | null = null;
+    for (const sl of this.surv.inv) if (sl.id === kind && (!best || (sl.uses ?? 0) > (best.uses ?? 0))) best = sl;
+    return best;
+  }
+
+  toggleLight(kind?: 'flashlight' | 'torch') {
+    const s = this.surv;
+    if (!this.playing || s.dead) return;
+    if (!kind) {
+      if (s.light) kind = s.light;
+      else if (this.lightSlot('flashlight')) kind = 'flashlight';
+      else if (this.lightSlot('torch')) kind = 'torch';
+      else return this.toast('沒有手電筒或火把。火把可以用細枝、布條、乾草做', 'info');
+    }
+    if (s.light === kind) {
+      s.light = null;
+      this.toast(kind === 'flashlight' ? '關掉手電筒' : '把火把熄了收起來', 'info');
+      return this.changed();
+    }
+    const sl = this.lightSlot(kind);
+    if (!sl) return;
+    if (kind === 'flashlight' && (sl.uses ?? 0) <= 0) {
+      if (!removeItem(s, 'battery', 1)) return this.toast('手電筒沒電了，要找電池', 'bad');
+      sl.uses = itemDef('flashlight').uses;
+      this.toast('換上新電池', 'good');
+    }
+    s.light = kind;
+    this.toast(kind === 'flashlight' ? '打開手電筒（殭屍也比較容易看到你）' : '點起火把，暗影怪不敢靠近', 'good');
+    this.changed();
+  }
+
+  /** 燈的耗電、燒完 */
+  private burnLight(dt: number) {
+    const s = this.surv;
+    if (!s.light) return;
+    const sl = this.lightSlot(s.light);
+    if (!sl) {
+      s.light = null;
+      return;
+    }
+    sl.uses = Math.max(0, (sl.uses ?? 0) - dt);
+    if (sl.uses <= 0) {
+      if (s.light === 'flashlight') {
+        s.light = null;
+        if (removeItem(s, 'battery', 1)) {
+          sl.uses = itemDef('flashlight').uses;
+          s.light = 'flashlight';
+          this.toast('手電筒沒電，自動換上新電池', 'info');
+        } else this.toast('手電筒沒電了', 'bad');
+      } else {
+        const i = s.inv.indexOf(sl);
+        if (i >= 0) s.inv.splice(i, 1);
+        s.light = null;
+        this.toast('火把燒完了', 'info');
+      }
+      this.changed();
+    }
+  }
+
+  private updateLights(dt: number) {
+    const s = this.surv;
+    const on = this.playing && !s.dead && !this.sleep;
+    const dark = Math.max(0, Math.min(1, this.hour < 6 ? 1 : this.hour < 7 ? 7 - this.hour : this.hour > 19 ? 1 : this.hour > 18 ? this.hour - 18 : 0));
+    const fl = on && s.light === 'flashlight';
+    this.flash.intensity = fl ? 40 + dark * 80 : 0;
+    this.flash.visible = fl;
+    const tc = on && s.light === 'torch';
+    this.torchMesh.visible = tc;
+    this.torchLight.visible = tc;
+    if (tc) {
+      const f = 0.85 + Math.sin(this.clockT * 17) * 0.08 + Math.sin(this.clockT * 7.3) * 0.07;
+      this.torchLight.intensity = (14 + dark * 26) * f;
+      const flame = this.torchMesh.getObjectByName('flame')!;
+      flame.scale.set(1, f * 1.1, 1);
+    }
+    this.muzzleT = Math.max(0, this.muzzleT - dt);
+    this.muzzle.intensity = this.muzzleT > 0 ? 80 : 0;
+    this.muzzle.visible = this.muzzleT > 0;
+  }
+
+  // ---- 每幀：殭屍、暗影、聲音 ----
+  private updateThreats(dt: number) {
+    const s = this.surv;
+    const zw = this.zworld;
+    zw.px = this.px;
+    zw.pz = this.pz;
+    zw.pHouse = this.houseAt(this.px, this.pz);
+    zw.hidden = !this.playing || s.dead || !!this.sleep;
+    const night = this.isNight();
+    zw.night = night;
+    const lit = this.playing && !!s.light;
+    zw.sight = !night ? 16 : lit ? 22 : this.nearBurningFire(5) ? 15 : 7.5;
+    zw.noises = this.noises;
+    if (this.playing && !s.dead) {
+      // 腳步聲：跑步很吵，走路只有旁邊聽得到
+      this.stepT -= dt;
+      if (this.stepT <= 0 && this.moveSpeed > 0.4) {
+        this.stepT = 0.35;
+        this.noise(this.px, this.pz, this.moveSpeed > 4.4 ? 9 : 2.2);
+      }
+    }
+    updateZombies(this.zombies, dt, zw);
+    // 殭屍不會跟玩家疊在一起
+    for (const zb of this.zombies) {
+      if (zb.state === 'dead' || zb.gone) continue;
+      const dx = zb.x - this.px;
+      const dz = zb.z - this.pz;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.8 && d > 0.001) {
+        zb.x = this.px + (dx / d) * 0.8;
+        zb.z = this.pz + (dz / d) * 0.8;
+      }
+    }
+    for (const n of this.noises) n.t -= dt;
+    for (let i = this.noises.length - 1; i >= 0; i--) if (this.noises[i].t <= 0) this.noises.splice(i, 1);
+
+    // 睡覺時有殭屍在旁邊追：醒過來
+    if (this.sleep) {
+      for (const z of this.zombies) {
+        if (z.alive && z.alert && Math.hypot(z.x - this.px, z.z - this.pz) < 12) {
+          this.wake('聽到旁邊有低吼聲，驚醒了！');
+          break;
+        }
+      }
+    }
+
+    // 暗影怪
+    const fire = this.nearBurningFire(40);
+    const sw: ShadeWorld = {
+      px: this.px,
+      pz: this.pz,
+      prot: this.prot,
+      flashlight: lit && s.light === 'flashlight',
+      torch: lit && s.light === 'torch',
+      fireDist: fire ? Math.hypot(fire.x - this.px, fire.z - this.pz) : 999,
+      sanity: s.sanity,
+      active: this.playing && !s.dead && !this.sleep && (this.hour >= 20 || this.hour < 5) && s.sanity < 35,
+      t: this.clockT,
+      rnd: this.rnd,
+      touch: () => {
+        if (s.dead) return;
+        s.health = Math.max(0, s.health - 2);
+        s.sanity = Math.max(0, s.sanity - 4);
+        this.hits++;
+        this.shake = 0.25;
+        this.player.playOnce('HitReact', 0.08);
+        this.hitT = 0.5;
+        if (this.clockT - this.shadeMsgT > 8) {
+          this.shadeMsgT = this.clockT;
+          this.toast('暗影撲上來了！快找光源（火把、營火、手電筒照牠）', 'bad');
+        }
+        if (s.health <= 0) this.die('被暗影吞噬了');
+      },
+    };
+    updateShades(this.shades, dt, sw, (x, z) => {
+      const sh = new Shade(x, z, this.rnd);
+      this.scene.add(sh.char.group);
+      this.shades.push(sh);
+      if (this.shades.length === 1) this.toast('黑暗裡好像有什麼在看著你……', 'bad');
+    });
+    for (let i = this.shades.length - 1; i >= 0; i--) {
+      const sh = this.shades[i];
+      if (!sh.gone) continue;
+      this.scene.remove(sh.char.group);
+      sh.dispose();
+      this.shades.splice(i, 1);
+    }
+
+    // 每天早上 6 點補殭屍、清掉倒下的
+    if (this.playing && this.day > this.spawnDay && this.hour >= 6) {
+      this.spawnDay = this.day;
+      for (let i = this.zombies.length - 1; i >= 0; i--) {
+        const z = this.zombies[i];
+        if (!z.alive || z.gone) {
+          this.scene.remove(z.char.group);
+          z.char.dispose();
+          this.zombies.splice(i, 1);
+        }
+      }
+      const want = 24 + Math.min(8, this.day - 1);
+      const n = Math.min(8, want - this.zombies.length);
+      if (n > 0) this.addZombies(respawnSpots(n, this.px, this.pz, this.rnd));
+    }
+    this.warnT = Math.max(0, this.warnT - dt);
+  }
+
+  private die(cause: string) {
+    const s = this.surv;
+    s.dead = true;
+    s.cause = s.cause || cause;
+    this.sleep = null;
+    this.busy = null;
+    this.swing = null;
+    this.reloadT = null;
+    s.light = null;
+    this.player.showWeapon(null);
+    this.player.playOnce('Death', 0.3);
+    clearSave();
+    this.onDeath(s.cause, this.day);
+    this.emitHud();
+  }
+
+  private weaponHud(): WeaponHud {
+    const s = this.surv;
+    const w = weaponOf(s.equip);
+    const id = s.equip && hasItem(s, s.equip) ? s.equip : 'fists';
+    return {
+      id,
+      icon: id === 'fists' ? '👊' : itemDef(id).icon,
+      name: WEAPON_NAME[id] ?? itemDef(id).name,
+      gun: w.kind === 'gun',
+      mag: s.mag[w.id] ?? 0,
+      magMax: w.mag ?? 0,
+      reserve: w.ammo ? countItem(s, w.ammo) : 0,
+      reloading: this.reloadT ? Math.min(1, this.reloadT.t / this.reloadT.total) : 0,
+    };
+  }
+
+  private lightHud(): LightHud | null {
+    const s = this.surv;
+    const kind: 'flashlight' | 'torch' | null = s.light ?? (this.lightSlot('flashlight') ? 'flashlight' : this.lightSlot('torch') ? 'torch' : null);
+    if (!kind) return null;
+    const sl = this.lightSlot(kind);
+    const max = itemDef(kind).uses ?? 1;
+    return { kind, on: s.light === kind, pct: sl ? Math.max(0, (sl.uses ?? 0) / max) : 0 };
   }
 
   // ---------- 睡覺 ----------
@@ -727,6 +1568,19 @@ export class Engine {
       return;
     } else if (d.cat === 'place') {
       this.place(sl.id);
+    } else if (d.cat === 'weapon' || sl.id === 'knife' || sl.id === 'stone_axe') {
+      this.equip(sl.id);
+      return;
+    } else if (d.cat === 'light') {
+      this.toggleLight(sl.id as 'flashlight' | 'torch');
+      return;
+    } else if (sl.id === 'battery') {
+      const fl = this.lightSlot('flashlight');
+      if (!fl) return this.toast('沒有手電筒可以換電池', 'info');
+      if ((fl.uses ?? 0) > 540) return this.toast('手電筒電還很滿', 'info');
+      removeItem(s, 'battery', 1);
+      fl.uses = itemDef('flashlight').uses;
+      this.toast('手電筒換上新電池', 'good');
     } else if (sl.id === 'cloth') {
       const r = RECIPES.find((x) => x.id === 'rag')!;
       const t = doCraft(s, r, this.stations(), (id) => useCharge(s, id));
@@ -849,6 +1703,25 @@ export class Engine {
     Object.assign(this.surv, v);
     this.changed();
   }
+  debugSteps = 1;
+  debugSpawn(kind: Zombie['kind'], x: number, z: number) {
+    this.addZombies([{ kind, x, z }]);
+  }
+  debugZombies() {
+    return this.zombies.filter((z) => !z.gone).map((z) => ({ kind: z.kind, x: +z.x.toFixed(1), z: +z.z.toFixed(1), st: z.state, hp: z.hp, d: +Math.hypot(z.x - this.px, z.z - this.pz).toFixed(1) }));
+  }
+  debugClearZombies() {
+    for (const z of this.zombies) z.gone = true;
+  }
+  debugDoors() {
+    return this.town.doors.map((d) => ({ id: d.id, x: +d.pos.x.toFixed(1), z: +d.pos.z.toFixed(1), out: d.out, hp: d.hp, bar: d.bar, broken: d.broken, open: d.open, locked: (d as unknown as { locked?: boolean }).locked }));
+  }
+  debugWins() {
+    return this.town.windows.map((w) => ({ id: w.id, x: +w.pos.x.toFixed(1), z: +w.pos.z.toFixed(1), out: w.out, hp: w.hp, bar: w.bar, broken: w.broken }));
+  }
+  debugMisc() {
+    return { equip: this.surv.equip, light: this.surv.light, mag: this.surv.mag, zinf: this.surv.zinf, shades: this.shades.length, hits: this.hits, health: this.surv.health, sanity: this.surv.sanity };
+  }
   debugTarget() {
     const t = this.target;
     return t ? { kind: t.kind, label: this.actionInfo(t)?.label } : null;
@@ -868,7 +1741,8 @@ export class Engine {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     if (document.hidden) return;
-    this.update(dt);
+    // 測試用：慢的機器上一格多跑幾次，讓遊戲時間跟上真實時間
+    for (let i = 0; i < this.debugSteps; i++) this.update(dt);
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -885,6 +1759,7 @@ export class Engine {
       }
       this.updatePlayer(dt);
       this.updateSurvival(gdt);
+      if (!this.sleep) this.burnLight(dt);
       this.camp.update(gdt, this.clockT);
       this.regrowTimer += gdt;
       if (this.regrowTimer > 2) {
@@ -908,9 +1783,16 @@ export class Engine {
     if (this.keys.has('e')) this.camYaw -= dt * 1.8;
 
     updateDoors(this.town.doors, dt);
-    updateZombies(this.zombies, dt, this.px, this.pz, this.col, this.rnd);
+    this.updateThreats(dt);
+    this.updateLights(dt);
     this.updateSky();
     this.placeCamera(false, dt);
+    if (this.shake > 0) {
+      this.shake = Math.max(0, this.shake - dt);
+      const a = this.shake * 0.5;
+      this.camera.position.x += (this.rnd() - 0.5) * a;
+      this.camera.position.y += (this.rnd() - 0.5) * a;
+    }
     this.updateCutaway(dt);
     if (this.playing) updateTreeCutaway(this.wilds, this.camera.position.x, this.camera.position.z, this.px, this.pz, dt);
 
@@ -970,6 +1852,7 @@ export class Engine {
     }
     if (this.busy) {
       this.busy.t += dt;
+      this.busy.tick?.(this.busy.t);
       if (this.busy.t >= this.busy.total) {
         const b = this.busy;
         this.endBusy();
@@ -978,9 +1861,27 @@ export class Engine {
       }
     }
     this.hitT = Math.max(0, this.hitT - dt);
+    this.atkT = Math.max(0, this.atkT - dt);
+    if (this.swing) {
+      this.swing.t -= dt;
+      if (this.swing.t <= 0) {
+        const w = this.swing.w;
+        this.swing = null;
+        if (!dead) this.meleeHit(w);
+      }
+    }
+    if (this.reloadT) {
+      this.reloadT.t += dt;
+      if (this.reloadT.t >= this.reloadT.total) this.finishReload();
+    }
+    if (this.surv.equip && !hasItem(this.surv, this.surv.equip)) {
+      this.surv.equip = null;
+      this.player.showWeapon(null);
+    }
     if (!dead && !this.sleep && !this.busy && this.hitT <= 0) {
-      const anim = this.moveSpeed > 4.4 ? 'Run' : this.moveSpeed > 0.4 ? 'Walk' : 'Idle';
-      this.player.play(anim, 0.18, anim === 'Walk' ? Math.max(0.6, this.moveSpeed / 2.6) : 1);
+      const gun = weaponOf(this.surv.equip).kind === 'gun';
+      const anim = this.moveSpeed > 4.4 ? (gun ? 'Run_Gun' : 'Run') : this.moveSpeed > 0.4 ? (gun ? 'Walk_Gun' : 'Walk') : gun ? 'Idle_Gun' : 'Idle';
+      this.player.play(anim, 0.18, anim.startsWith('Walk') ? Math.max(0.6, this.moveSpeed / 2.6) : 1);
     }
     this.player.group.position.set(this.px, 0, this.pz);
     this.player.group.rotation.y = this.prot;
@@ -1006,6 +1907,7 @@ export class Engine {
   private isLit() {
     const h = this.hour;
     if (h >= 6 && h < 18.8) return true;
+    if (this.surv.light) return true;
     if (this.nearBurningFire(8)) return true;
     for (const l of this.town.lamps) {
       const p = l.pool.position;
@@ -1046,15 +1948,7 @@ export class Engine {
       else if (s.food < 8 || s.water < 8) this.wake('餓醒了／渴醒了');
       else if (s.energy >= 99 && this.hour >= 6 && this.hour < 20) this.wake('睡飽了，精神很好');
     }
-    if (s.dead) {
-      this.sleep = null;
-      this.busy = null;
-      this.player.showWeapon(null);
-      this.player.play('Death', 0.3);
-      clearSave();
-      this.onDeath(s.cause, this.day);
-      this.emitHud();
-    }
+    if (s.dead) this.die(s.cause);
   }
 
   private updateSky() {
@@ -1132,6 +2026,12 @@ export class Engine {
       sleeping: !!this.sleep,
       stations: { workbench: this.stations().has('workbench'), fire: this.stations().has('fire') },
       camp: this.campInfo(),
+      weapon: this.weaponHud(),
+      light: this.lightHud(),
+      board: this.surv.dead || this.sleep || this.busy ? null : this.boardInfo(),
+      threat: this.zombies.filter((z) => z.alive && z.alert && Math.hypot(z.x - this.px, z.z - this.pz) < 25).length,
+      hits: this.hits,
+      shades: this.shades.filter((x) => x.alpha > 0.2).length,
     });
   }
 

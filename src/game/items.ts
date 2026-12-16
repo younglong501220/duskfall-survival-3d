@@ -1,6 +1,6 @@
 // 道具表：名稱都是原創的。數值的單位是「生存數值的點數」（0–100）。
 
-export type ItemCat = 'food' | 'drink' | 'medical' | 'material' | 'tool' | 'place';
+export type ItemCat = 'food' | 'drink' | 'medical' | 'material' | 'tool' | 'place' | 'weapon' | 'ammo' | 'light';
 
 export interface ItemDef {
   id: string;
@@ -79,6 +79,21 @@ export const ITEMS: Record<string, ItemDef> = {
   stone_pick: I({ id: 'stone_pick', name: '石鎬', icon: '⛏️', cat: 'tool', stack: 1, desc: '可以敲石頭拿石塊和燧石。', uses: 30 }),
   knife: I({ id: 'knife', name: '折疊刀', icon: '🔪', cat: 'tool', stack: 1, desc: '撕布條更快；割草一次拿兩把。' }),
   saw: I({ id: 'saw', name: '手鋸', icon: '🪚', cat: 'tool', stack: 1, desc: '在木工台把木頭鋸成木板。' }),
+  hammer: I({ id: 'hammer', name: '鐵鎚', icon: '🔨', cat: 'tool', stack: 1, desc: '用木板和鐵釘封住門窗。敲打聲會引來殭屍。' }),
+  crowbar: I({ id: 'crowbar', name: '撬棍', icon: '🪛', cat: 'tool', stack: 1, desc: '撬開上鎖的箱子，也能拆掉釘上的木板。' }),
+
+  // ---- 武器（拿在手上才會用）----
+  spear: I({ id: 'spear', name: '削尖木矛', icon: '🗡️', cat: 'weapon', stack: 1, desc: '攻擊距離長，可以先戳到殭屍。', uses: 40 }),
+  nail_bat: I({ id: 'nail_bat', name: '釘刺球棒', icon: '🏏', cat: 'weapon', stack: 1, desc: '球棒釘上鐵釘，打得又重又狠。', uses: 70 }),
+  pistol: I({ id: 'pistol', name: '手槍', icon: '🔫', cat: 'weapon', stack: 1, desc: '彈匣 8 發。槍聲很大，附近的殭屍都會聽到。' }),
+  shotgun: I({ id: 'shotgun', name: '霰彈槍', icon: '💥', cat: 'weapon', stack: 1, desc: '一次 2 發，近距離一槍能打倒好幾隻。槍聲非常大。' }),
+  ammo_9mm: I({ id: 'ammo_9mm', name: '手槍子彈', icon: '🟡', cat: 'ammo', stack: 30, desc: '手槍用的子彈。' }),
+  shells: I({ id: 'shells', name: '霰彈', icon: '🔴', cat: 'ammo', stack: 12, desc: '霰彈槍用的子彈。' }),
+
+  // ---- 照明 ----
+  flashlight: I({ id: 'flashlight', name: '手電筒', icon: '🔦', cat: 'light', stack: 1, desc: '晚上照得很遠，但殭屍也看得到光。電池用完要換。', uses: 600 }),
+  battery: I({ id: 'battery', name: '電池', icon: '🔋', cat: 'material', stack: 6, desc: '手電筒沒電時換上。' }),
+  torch: I({ id: 'torch', name: '火把', icon: '🔥', cat: 'light', stack: 1, desc: '照亮四周，暗影怪不敢靠近。大約燒 4 分鐘。', uses: 240 }),
 
   // ---- 可以放在地上的 ----
   campfire_kit: I({ id: 'campfire_kit', name: '營火', icon: '🔥', cat: 'place', stack: 3, desc: '放在地上生火。可以取暖、烤東西、煮水，晚上也比較不怕。' }),
@@ -97,4 +112,7 @@ export const CAT_LABEL: Record<ItemCat, string> = {
   material: '材料',
   tool: '工具',
   place: '擺設',
+  weapon: '武器',
+  ammo: '彈藥',
+  light: '照明',
 };

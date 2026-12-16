@@ -166,7 +166,7 @@ export default function App() {
               </button>
             </div>
           )}
-          <div className="absolute bottom-4 text-[11px] text-white/45">第二階段試玩版：生存數值、14 部位傷勢、採集搜刮、合成、營火料理 · 版本 {buildId}</div>
+          <div className="absolute bottom-4 text-[11px] text-white/45">第三階段試玩版：殭屍會聽會追、戰鬥與槍、手電筒和火把、封門窗、暗影怪 · 版本 {buildId}</div>
         </div>
       )}
 
@@ -185,6 +185,11 @@ export default function App() {
             </div>
             <Vitals hud={hud} />
             <StatusChips hud={hud} />
+            {hud.threat > 0 && (
+              <div data-testid="threat-m" className="mt-1.5 animate-pulse rounded-full bg-[#8a2a1e]/90 px-2 py-0.5 text-center text-[11px] font-black sm:hidden">
+                ⚠️ {hud.threat} 隻殭屍在追你
+              </div>
+            )}
           </div>
 
           <button
@@ -258,10 +263,88 @@ export default function App() {
 
           {isTouch && <Joystick onMove={(x, y) => engine.current && (engine.current.joy = { x, y })} />}
 
+          {/* 被打中：畫面閃紅；理智低、暗影出現：四周變暗 */}
+          {hud.hits > 0 && <div key={hud.hits} className="hurt-flash pointer-events-none absolute inset-0 z-10" />}
+          {(hud.shades > 0 || (hud.surv.sanity < 35 && hud.phaseId === 'night')) && (
+            <div
+              data-testid="dread"
+              className="dread pointer-events-none absolute inset-0 z-10"
+              style={{ opacity: Math.min(1, (35 - Math.min(35, hud.surv.sanity)) / 30 + hud.shades * 0.25) }}
+            />
+          )}
+          {hud.threat > 0 && (
+            <div data-testid="threat" className="pointer-events-none absolute bottom-[76px] left-1/2 z-20 -translate-x-1/2 animate-pulse rounded-full bg-[#8a2a1e]/85 px-3 py-1 text-xs font-black max-sm:hidden">
+              ⚠️ {hud.threat} 隻殭屍在追你
+            </div>
+          )}
+
+          {!panel && (
+            <div className="absolute bottom-8 right-5 z-20 flex flex-col items-center gap-2" style={{ marginBottom: 'env(safe-area-inset-bottom)' }}>
+              {hud.weapon.gun && (hud.weapon.mag < hud.weapon.magMax || hud.weapon.reloading > 0) && (
+                <button
+                  data-testid="reload-btn"
+                  className="panel relative h-11 w-11 overflow-hidden rounded-full text-base"
+                  onClick={() => engine.current?.reload()}
+                  aria-label="換彈"
+                >
+                  {hud.weapon.reloading > 0 && <span className="absolute inset-x-0 bottom-0 bg-[#c9a35a]/50" style={{ height: `${hud.weapon.reloading * 100}%` }} />}
+                  <span className="relative">🔄</span>
+                  <div className="relative text-[8px] leading-none">{isTouch ? '換彈' : 'R'}</div>
+                </button>
+              )}
+              <button
+                data-testid="attack-btn"
+                className="flex h-[84px] w-[84px] flex-col items-center justify-center rounded-full border-2 border-[#ffcfb8]/60 bg-[#8a3424]/88 text-center shadow-xl active:scale-95"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  engine.current?.attack();
+                }}
+              >
+                <span className="text-2xl leading-none">{hud.weapon.icon}</span>
+                <span data-testid="weapon-label" className="mt-0.5 text-[10px] font-black leading-tight">
+                  {hud.weapon.gun ? `${hud.weapon.mag}/${hud.weapon.magMax} · ${hud.weapon.reserve}` : hud.weapon.name}
+                </span>
+                {!isTouch && <span className="text-[8px] opacity-70">J／左鍵</span>}
+              </button>
+            </div>
+          )}
+
+          {!panel && (hud.board || hud.light) && (
+            <div className="absolute bottom-[136px] right-[112px] z-20 flex gap-2 max-sm:bottom-[134px] max-sm:right-[108px]" style={{ marginBottom: 'env(safe-area-inset-bottom)' }}>
+              {hud.light && (
+                <button
+                  data-testid="light-btn"
+                  className={`panel relative h-12 w-12 overflow-hidden rounded-2xl text-lg ${hud.light.on ? 'ring-2 ring-[#ffe08a]' : 'opacity-80'}`}
+                  onClick={() => engine.current?.toggleLight()}
+                  aria-label="照明"
+                >
+                  {hud.light.kind === 'flashlight' ? '🔦' : '🔥'}
+                  <div className="text-[8px] leading-none">{hud.light.on ? '開' : '關'}{!isTouch && ' L'}</div>
+                  <span className="absolute inset-x-1.5 bottom-1 h-1 overflow-hidden rounded bg-black/40">
+                    <span className="block h-full bg-[#ffe08a]" style={{ width: `${hud.light.pct * 100}%` }} />
+                  </span>
+                </button>
+              )}
+              {hud.board && (
+                <button
+                  data-testid="board-btn"
+                  className={`panel h-12 rounded-2xl px-2 text-lg ${hud.board.enabled ? '' : 'opacity-60'}`}
+                  onClick={() => engine.current?.pressBoard()}
+                >
+                  {hud.board.icon}
+                  <div className="text-[9px] font-bold leading-none">
+                    {hud.board.label}
+                    {!isTouch && ' G'}
+                  </div>
+                </button>
+              )}
+            </div>
+          )}
+
           {hud.action && !panel && (
             <button
               data-testid="action-btn"
-              className={`absolute bottom-8 right-6 z-20 flex h-24 w-24 flex-col items-center justify-center rounded-full border-2 px-1 text-center shadow-xl ${
+              className={`absolute bottom-8 right-[112px] z-20 flex h-20 w-20 flex-col items-center justify-center rounded-full border-2 px-1 text-center shadow-xl max-sm:right-[106px] ${
                 hud.action.enabled ? 'border-[#f1e6cc]/70 bg-[#7a5432]/88' : 'border-white/25 bg-[#3a3632]/85 text-white/70'
               }`}
               style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
@@ -310,8 +393,8 @@ export default function App() {
           {hint && (
             <div className="panel pointer-events-none absolute bottom-6 left-1/2 z-10 max-w-[92%] -translate-x-1/2 rounded-2xl px-4 py-2 text-center text-xs leading-relaxed max-sm:bottom-auto max-sm:top-[236px]">
               {isTouch
-                ? '左下按住拖動移動，推到底會跑 · 拖曳畫面轉視角 · 靠近東西右下會出現動作鈕 · 右上是背包、合成、身體'
-                : 'WASD 移動 · Shift 跑 · Q/E 或拖曳轉視角 · 靠近東西按 F 採集、搜刮、開門 · B 背包 · C 合成 · H 身體'}
+                ? '左下按住拖動移動，推到底會跑 · 右下紅色鈕攻擊 · 靠近東西會出現動作鈕 · 天黑記得開手電筒 · 跑步和槍聲會引來殭屍'
+                : 'WASD 移動 · Shift 跑 · 左鍵或 J 攻擊 · F 互動 · L 手電筒 · G 釘木板 · R 換彈 · B 背包 · C 合成 · H 身體'}
             </div>
           )}
 

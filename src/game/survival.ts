@@ -97,7 +97,22 @@ export interface SurvivorState {
   inv: Slot[];
   dead: boolean;
   cause: string;
+  // ---- 第三階段 ----
+  /** 手上拿的武器（道具 id）*/
+  equip: string | null;
+  /** 開著的照明 */
+  light: 'flashlight' | 'torch' | null;
+  /** 槍裡還有幾發 */
+  mag: Record<string, number>;
+  /** 殭屍病毒：被感染後經過的遊戲秒數；-1 = 沒有 */
+  zinf: number;
 }
+
+/** 殭屍病毒：幾秒後出現症狀、幾秒後發作（遊戲時間 20 秒 = 1 小時）*/
+export const ZINF_SYMPTOM = 160;
+export const ZINF_LETHAL = 1440;
+/** 被抓傷、撕裂、咬傷時染上病毒的機率 */
+export const ZINF_CHANCE: Record<WoundType, number> = { none: 0, scratch: 0.06, laceration: 0.18, bite: 0.35 };
 
 export const INV_SLOTS = 18;
 
@@ -123,9 +138,14 @@ export function newSurvivor(): SurvivorState {
       { id: 'apple', n: 2 },
       { id: 'bottled_water', n: 1 },
       { id: 'rag', n: 2 },
+      { id: 'flashlight', n: 1, uses: 600 },
     ],
     dead: false,
     cause: '',
+    equip: null,
+    light: null,
+    mag: {},
+    zinf: -1,
   };
 }
 
@@ -137,6 +157,10 @@ export function normalizeSurvivor(s: Partial<SurvivorState> | undefined): Surviv
   out.parts = { ...base.parts };
   for (const p of PART_IDS) out.parts[p] = { ...newPart(), ...(s.parts?.[p] ?? {}) };
   out.inv = Array.isArray(s.inv) ? s.inv.filter((x) => x && ITEMS[x.id] && x.n > 0) : base.inv;
+  out.mag = { ...(s.mag ?? {}) };
+  if (typeof out.zinf !== 'number') out.zinf = -1;
+  if (out.equip && !out.inv.some((x) => x.id === out.equip)) out.equip = null;
+  if (out.light && !out.inv.some((x) => x.id === out.light)) out.light = null;
   return out;
 }
 
@@ -471,8 +495,22 @@ export function tickSurvival(s: SurvivorState, dt: number, c: TickContext): Tick
     else if (p.wound === 'none') p.infection = Math.max(0, p.infection - 0.002 * dt);
   }
 
+  // 殭屍病毒：先發燒、再慢慢衰弱，時間到就沒救了
+  let zDrain = 0;
+  if (s.zinf >= 0) {
+    s.zinf += dt;
+    const p = s.zinf / ZINF_LETHAL;
+    if (s.zinf > ZINF_SYMPTOM) {
+      s.temp = Math.max(s.temp, Math.min(40.6, 37.6 + p * 3));
+      dSan2(s, -0.05 * dt);
+      s.energy = clamp(s.energy - 0.03 * dt);
+    }
+    if (p > 0.5) zDrain = 0.03 + (p - 0.5) * 0.25;
+    if (p >= 1) zDrain = 999;
+  }
+
   // 生命
-  let dHealth = -bleed;
+  let dHealth = -bleed - zDrain;
   if (s.food <= 0) dHealth -= 0.3;
   if (s.water <= 0) dHealth -= 0.5;
   if (s.temp < 34) dHealth -= 0.25 * (34 - s.temp + 0.5);
@@ -489,7 +527,8 @@ export function tickSurvival(s: SurvivorState, dt: number, c: TickContext): Tick
 
   if (s.health <= 0) {
     s.dead = true;
-    if (bleed > 0.1) s.cause = '失血過多';
+    if (zDrain > 0) s.cause = '殭屍病毒發作';
+    else if (bleed > 0.1) s.cause = '失血過多';
     else if (s.water <= 0) s.cause = '脫水';
     else if (s.food <= 0) s.cause = '餓壞了';
     else if (s.temp < 34) s.cause = '失溫';
@@ -497,6 +536,20 @@ export function tickSurvival(s: SurvivorState, dt: number, c: TickContext): Tick
     else s.cause = '體力耗盡';
   }
   return { bleeding: bleed > 0 };
+}
+
+function dSan2(s: SurvivorState, v: number) {
+  s.sanity = clamp(s.sanity + v);
+}
+
+/** 被殭屍弄傷：照機率染上病毒 */
+export function rollZombieInfection(s: SurvivorState, type: WoundType, rnd: () => number) {
+  if (s.zinf >= 0) return false;
+  if (rnd() < ZINF_CHANCE[type]) {
+    s.zinf = 0;
+    return true;
+  }
+  return false;
 }
 
 // ---------- 狀態標籤（HUD 用）----------
@@ -513,6 +566,7 @@ export function statuses(s: SurvivorState): Status[] {
   let bleeding = false;
   for (const id of PART_IDS) if (isBleeding(s.parts[id])) bleeding = true;
   if (bleeding) out.push({ id: 'bleed', icon: '🩸', label: '流血中', tone: 'bad' });
+  if (s.zinf > ZINF_SYMPTOM) out.push({ id: 'zinf', icon: '☣️', label: s.zinf > ZINF_LETHAL * 0.5 ? '病毒發作中' : '被病毒感染', tone: 'bad' });
   const inf = totalInfection(s);
   if (inf > 0.5) out.push({ id: 'infect', icon: '🦠', label: '傷口化膿', tone: 'bad' });
   else if (inf > 0.05) out.push({ id: 'infect', icon: '🦠', label: '傷口發炎', tone: 'warn' });

@@ -6,6 +6,8 @@ export interface Box {
   maxZ: number;
   /** 關著的門之類，可以暫時關掉 */
   enabled?: boolean;
+  /** 矮的東西（窗台、家具）：擋路但不擋視線 */
+  low?: boolean;
 }
 export interface Circle {
   x: number;
@@ -60,6 +62,24 @@ export class CollisionWorld {
     const p = { x, z };
     this.resolve(p, r);
     return Math.abs(p.x - x) > 1e-4 || Math.abs(p.z - z) > 1e-4;
+  }
+
+  /** 兩點之間有沒有被牆、關著的門擋住（殭屍視線用；樹不擋）*/
+  segmentBlocked(x1: number, z1: number, x2: number, z2: number): boolean {
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    const steps = Math.ceil(len / 0.35);
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const x = x1 + (x2 - x1) * t;
+      const z = z1 + (z2 - z1) * t;
+      const c = this.grid.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`);
+      if (!c) continue;
+      for (const b of c.boxes) {
+        if (!b.enabled || b.low) continue;
+        if (x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ) return true;
+      }
+    }
+    return false;
   }
 
   /** 把半徑 r 的圓推出所有障礙物，直接改 p */

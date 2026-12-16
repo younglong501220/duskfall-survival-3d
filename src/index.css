@@ -51,3 +51,21 @@ canvas {
 .toast-long {
   animation: toastLong 3.2s ease forwards;
 }
+
+@keyframes hurtFlash {
+  0% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+.hurt-flash {
+  background: radial-gradient(ellipse at center, rgba(180, 20, 10, 0) 35%, rgba(180, 20, 10, 0.75) 100%);
+  animation: hurtFlash 0.6s ease-out forwards;
+}
+@keyframes dreadPulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(0.75); }
+}
+.dread {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 30%, rgba(10, 0, 20, 0.85) 100%);
+  animation: dreadPulse 3s ease-in-out infinite;
+  transition: opacity 1s;
+}

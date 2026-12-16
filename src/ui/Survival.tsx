@@ -87,8 +87,25 @@ export function BagPanel({ hud, engine, onClose }: { hud: HudState; engine: Engi
   const inv = hud.surv.inv;
   const cur = sel !== null ? inv[sel] : undefined;
   const d = cur ? itemDef(cur.id) : null;
+  const isWeapon = !!d && (d.cat === 'weapon' || cur!.id === 'knife' || cur!.id === 'stone_axe');
   const useLabel = d
-    ? d.cat === 'food'
+    ? isWeapon
+      ? hud.surv.equip === cur!.id
+        ? '收起來'
+        : '拿在手上'
+      : d.cat === 'light'
+        ? hud.surv.light === cur!.id
+          ? cur!.id === 'torch'
+            ? '熄掉'
+            : '關掉'
+          : cur!.id === 'torch'
+            ? '點起來'
+            : (cur!.uses ?? 0) <= 0
+              ? '換電池打開'
+              : '打開'
+        : cur!.id === 'battery'
+          ? '換進手電筒'
+          : d.cat === 'food'
       ? '吃'
       : d.cat === 'drink'
         ? '喝'
@@ -102,6 +119,8 @@ export function BagPanel({ hud, engine, onClose }: { hud: HudState; engine: Engi
                 ? '撕成布條'
                 : '看說明'
     : '';
+  const usesText = (id: string, u: number) =>
+    id === 'flashlight' ? `電力 ${Math.round((u / 600) * 100)}%` : id === 'torch' ? `還能燒 ${Math.ceil(u / 60)} 分鐘` : `還能用 ${u} 次`;
   const cells = Array.from({ length: INV_SLOTS }, (_, i) => inv[i]);
   return (
     <Sheet title={`🎒 背包 ${inv.length}/${INV_SLOTS}`} onClose={onClose} testid="bag-panel">
@@ -117,9 +136,12 @@ export function BagPanel({ hud, engine, onClose }: { hud: HudState; engine: Engi
             >
               {def?.icon}
               {sl && sl.n > 1 && <span className="absolute bottom-0 right-1 text-[10px] font-black">{sl.n}</span>}
+              {sl && (hud.surv.equip === sl.id || hud.surv.light === sl.id) && (
+                <span className="absolute left-0.5 top-0.5 rounded bg-[#c9a35a] px-0.5 text-[8px] font-black leading-tight text-[#20180e]">{hud.surv.light === sl.id ? '開' : '手'}</span>
+              )}
               {sl?.uses !== undefined && def?.uses && (
                 <span className="absolute inset-x-1 bottom-0.5 h-1 overflow-hidden rounded bg-black/40">
-                  <span className="block h-full bg-[#9ad07a]" style={{ width: `${(sl.uses / def.uses) * 100}%` }} />
+                  <span className="block h-full bg-[#9ad07a]" style={{ width: `${Math.min(100, (sl.uses / def.uses) * 100)}%` }} />
                 </span>
               )}
             </button>
@@ -132,7 +154,7 @@ export function BagPanel({ hud, engine, onClose }: { hud: HudState; engine: Engi
             <span className="text-xl">{d.icon}</span>
             <span className="font-black">{d.name}</span>
             <span className="text-[10px] text-white/50">{CAT_LABEL[d.cat]}</span>
-            {cur.uses !== undefined && <span className="text-[10px] text-white/60">還能用 {cur.uses} 次</span>}
+            {cur.uses !== undefined && <span className="text-[10px] text-white/60">{usesText(cur.id, Math.round(cur.uses))}</span>}
           </div>
           <p className="mt-1 text-xs leading-relaxed text-white/75">{d.desc}</p>
           <Effects id={cur.id} />
@@ -189,7 +211,7 @@ export function CraftPanel({ hud, engine, onClose }: { hud: HudState; engine: En
   const st = new Set<Station>(['none']);
   if (hud.stations.workbench) st.add('workbench');
   if (hud.stations.fire) st.add('fire');
-  const groups = ['工具', '生火與營地', '醫療', '材料'] as const;
+  const groups = ['工具', '武器與照明', '生火與營地', '醫療', '材料'] as const;
   return (
     <Sheet title="🔨 合成" onClose={onClose} testid="craft-panel">
       {groups.map((g) => (

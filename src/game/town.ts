@@ -26,7 +26,35 @@ export interface Door {
   swing: number;
   collider: Box;
   pos: THREE.Vector3;
+  /** 往屋外的方向 */
+  out: { x: number; z: number };
+  /** 殭屍撞門：耐久、釘了幾塊木板、撞壞了沒 */
+  hp: number;
+  bar: number;
+  /** 最外面那塊木板還剩多少 */
+  bhp: number;
+  broken: boolean;
+  boards: THREE.Group;
 }
+
+/** 窗戶：殭屍可以打破玻璃爬進來，玩家可以釘木板 */
+export interface Win {
+  id: string;
+  house: House;
+  glass: THREE.Mesh;
+  boards: THREE.Group;
+  pos: THREE.Vector3;
+  out: { x: number; z: number };
+  hp: number;
+  bar: number;
+  bhp: number;
+  broken: boolean;
+}
+
+export const DOOR_HP = 100;
+export const WIN_HP = 25;
+export const BOARD_HP = 70;
+export const MAX_BOARDS = 3;
 
 export interface House {
   spec: HouseSpec;
@@ -36,6 +64,7 @@ export interface House {
   bounds: THREE.Box3;
   cut: number; // 0 = 完整，1 = 切開（看得到裡面）
   door: Door;
+  windows: Win[];
 }
 
 export interface Lamp {
@@ -46,7 +75,29 @@ export interface Lamp {
 export interface Town {
   houses: House[];
   doors: Door[];
+  windows: Win[];
   lamps: Lamp[];
+}
+
+const boardMat = new THREE.MeshStandardMaterial({ color: 0x8a6436, roughness: 0.9 });
+/** 釘在開口上的三塊木板（先藏起來）*/
+function makeBoards(w: number, y0: number, y1: number, alongX: boolean) {
+  const g = new THREE.Group();
+  const ys = [y0 + (y1 - y0) * 0.25, y0 + (y1 - y0) * 0.55, y0 + (y1 - y0) * 0.82];
+  ys.forEach((y, i) => {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.2, 0.05), boardMat);
+    b.position.y = y;
+    b.rotation.z = (i - 1) * 0.12;
+    b.castShadow = true;
+    b.visible = false;
+    g.add(b);
+  });
+  if (!alongX) g.rotation.y = Math.PI / 2;
+  return g;
+}
+
+export function showBoards(g: THREE.Group, n: number) {
+  g.children.forEach((c, i) => (c.visible = i < n));
 }
 
 function sideFrame(h: HouseSpec, side: Side) {
@@ -103,11 +154,12 @@ function buildHouse(spec: HouseSpec, scene: THREE.Scene, col: CollisionWorld): H
     if (collide) {
       const ex = alongX ? len / 2 : T / 2;
       const ez = alongX ? T / 2 : len / 2;
-      col.addBox({ minX: spec.x + fx - ex, maxX: spec.x + fx + ex, minZ: spec.z + fz - ez, maxZ: spec.z + fz + ez });
+      col.addBox({ minX: spec.x + fx - ex, maxX: spec.x + fx + ex, minZ: spec.z + fz - ez, maxZ: spec.z + fz + ez, low: y1 < 1.5 });
     }
   };
 
   let door: Door | null = null;
+  const wins: Win[] = [];
   (['N', 'S', 'E', 'W'] as Side[]).forEach((side) => {
     const f = sideFrame(spec, side);
     const openings: { o: number; w: number; kind: 'door' | 'window' }[] = [];
@@ -131,6 +183,22 @@ function buildHouse(spec: HouseSpec, scene: THREE.Scene, col: CollisionWorld): H
         const glass = new THREE.Mesh(f.ax === 1 ? new THREE.BoxGeometry(op.w, LINTEL - SILL, 0.04) : new THREE.BoxGeometry(0.04, LINTEL - SILL, op.w), glassMat);
         glass.position.set(mid.x, (SILL + LINTEL) / 2, mid.z);
         walls.add(glass);
+        const o = outward(side);
+        const boards = makeBoards(op.w, SILL, LINTEL, f.ax === 1);
+        boards.position.set(mid.x - o.x * 0.14, 0, mid.z - o.z * 0.14);
+        walls.add(boards);
+        wins.push({
+          id: `${spec.id}-win-${side}${op.o.toFixed(1)}`,
+          house: null as unknown as House,
+          glass,
+          boards,
+          pos: new THREE.Vector3(spec.x + mid.x, 1.4, spec.z + mid.z),
+          out: o,
+          hp: WIN_HP,
+          bar: 0,
+          bhp: 0,
+          broken: false,
+        });
         const sill = new THREE.Mesh(f.ax === 1 ? new THREE.BoxGeometry(op.w + 0.2, 0.08, T + 0.16) : new THREE.BoxGeometry(T + 0.16, 0.08, op.w + 0.2), frameMat);
         sill.position.set(mid.x, SILL, mid.z);
         walls.add(sill);
@@ -174,6 +242,9 @@ function buildHouse(spec: HouseSpec, scene: THREE.Scene, col: CollisionWorld): H
         const collider = col.addBox({ minX: spec.x + mid.x - ex, maxX: spec.x + mid.x + ex, minZ: spec.z + mid.z - ez, maxZ: spec.z + mid.z + ez });
         // 往屋內開：x 牆 panel 沿 +x，向內（-out.z）需要轉的方向
         const swing = f.ax === 1 ? (out.z > 0 ? 1 : -1) : out.x > 0 ? -1 : 1;
+        const boards = makeBoards(op.w, 0.2, DOOR_H - 0.1, f.ax === 1);
+        boards.position.set(mid.x - out.x * 0.16, 0, mid.z - out.z * 0.16);
+        walls.add(boards);
         door = {
           id: `${spec.id}-door`,
           house: null as unknown as House,
@@ -183,6 +254,12 @@ function buildHouse(spec: HouseSpec, scene: THREE.Scene, col: CollisionWorld): H
           swing,
           collider,
           pos: new THREE.Vector3(spec.x + mid.x, 1, spec.z + mid.z),
+          out,
+          hp: DOOR_HP,
+          bar: 0,
+          bhp: 0,
+          broken: false,
+          boards,
         };
       }
       cursor = b;
@@ -221,8 +298,9 @@ function buildHouse(spec: HouseSpec, scene: THREE.Scene, col: CollisionWorld): H
 
   scene.add(root);
   const bounds = new THREE.Box3(new THREE.Vector3(spec.x - spec.w / 2 - 0.5, 0, spec.z - spec.d / 2 - 0.5), new THREE.Vector3(spec.x + spec.w / 2 + 0.5, WALL_H + rise + 0.5, spec.z + spec.d / 2 + 0.5));
-  const house: House = { spec, root, walls, roof, bounds, cut: 0, door: door! };
+  const house: House = { spec, root, walls, roof, bounds, cut: 0, door: door!, windows: wins };
   door!.house = house;
+  wins.forEach((w) => (w.house = house));
   return house;
 }
 
@@ -322,7 +400,7 @@ function buildFurniture(f: FurnitureSpec, root: THREE.Group, h: HouseSpec, col: 
   root.add(g);
   const [w, d] = FURN_SIZE[f.kind];
   const bb = rotatedAabb(h.x + f.x, h.z + f.z, w, d, rot);
-  col.addBox(bb);
+  col.addBox({ ...bb, low: true });
 }
 
 /** 地面、馬路、人行道、通往荒野的泥土路 */
@@ -509,7 +587,7 @@ export function buildTown(scene: THREE.Scene, col: CollisionWorld): Town {
   buildGround(scene);
   const houses = HOUSES.map((h) => buildHouse(h, scene, col));
   const lamps = buildProps(scene, col);
-  return { houses, doors: houses.map((h) => h.door), lamps };
+  return { houses, doors: houses.map((h) => h.door), windows: houses.flatMap((h) => h.windows), lamps };
 }
 
 /** 門的動畫（每幀）*/
@@ -520,6 +598,6 @@ export function updateDoors(doors: Door[], dt: number) {
       d.angle += Math.sign(target - d.angle) * Math.min(Math.abs(target - d.angle), dt * 3.5);
       d.pivot.rotation.y = d.pivot.userData.baseRot + d.swing * d.angle * (Math.PI / 2) * 0.95;
     }
-    d.collider.enabled = !d.open;
+    d.collider.enabled = (!d.open && !d.broken) || d.bar > 0;
   }
 }

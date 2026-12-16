@@ -60,7 +60,21 @@ export class AnimatedCharacter {
     this.current = name;
   }
 
-  /** 換手上的武器（第一階段先空手）*/
+  /** 不管現在在播什麼，重新播一次（攻擊、受擊）。回傳動畫長度（秒）*/
+  playOnce(name: string, fade = 0.1, timeScale = 1): number {
+    const next = this.actions.get(name);
+    if (!next) return 0;
+    const prev = this.actions.get(this.current);
+    next.timeScale = timeScale;
+    next.setLoop(THREE.LoopOnce, 1);
+    next.clampWhenFinished = true;
+    next.reset().setEffectiveWeight(1).fadeIn(fade).play();
+    if (prev && prev !== next) prev.fadeOut(fade);
+    this.current = name;
+    return next.getClip().duration / timeScale;
+  }
+
+  /** 換手上的武器 */
   showWeapon(name: string | null) {
     this.weapons.forEach((o, k) => (o.visible = k === name));
   }

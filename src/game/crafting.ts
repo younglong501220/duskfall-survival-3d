@@ -14,12 +14,15 @@ export interface Recipe {
   tools?: string[];
   /** 要在哪裡做 */
   station: Station;
-  group: '工具' | '生火與營地' | '醫療' | '材料';
+  group: '工具' | '武器與照明' | '生火與營地' | '醫療' | '材料';
 }
 
 export const RECIPES: Recipe[] = [
   { id: 'stone_axe', out: 'stone_axe', n: 1, cost: { twig: 2, flint: 1 }, station: 'none', group: '工具' },
   { id: 'stone_pick', out: 'stone_pick', n: 1, cost: { twig: 2, flint: 2 }, station: 'none', group: '工具' },
+  { id: 'spear', out: 'spear', n: 1, cost: { log: 1, flint: 1 }, tools: ['knife'], station: 'none', group: '武器與照明' },
+  { id: 'spear_wood', out: 'spear', n: 1, cost: { plank: 1, nails: 1 }, tools: ['knife'], station: 'workbench', group: '武器與照明' },
+  { id: 'torch', out: 'torch', n: 1, cost: { twig: 2, rag: 1, grass: 1 }, station: 'none', group: '武器與照明' },
   { id: 'campfire_kit', out: 'campfire_kit', n: 1, cost: { grass: 3, log: 2 }, station: 'none', group: '生火與營地' },
   { id: 'campfire_twig', out: 'campfire_kit', n: 1, cost: { grass: 4, twig: 6 }, station: 'none', group: '生火與營地' },
   { id: 'pot_kit', out: 'pot_kit', n: 1, cost: { stone: 3, plank: 2, nails: 1 }, station: 'none', group: '生火與營地' },
