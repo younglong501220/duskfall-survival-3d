@@ -1,0 +1,71 @@
+import * as THREE from 'three';
+import { cloneCharacter, type ModelName } from './assets';
+
+const WEAPON_NODES = ['Axe', 'Guitar', 'Knife', 'Pistol', 'Rifle', 'Shotgun', 'SMG', 'Spear', 'WoodenBat_Barbed', 'WoodenBat_Saw'];
+
+/** 會動的角色：模型 + 動畫切換（淡入淡出）*/
+export class AnimatedCharacter {
+  readonly group = new THREE.Group();
+  private mixer: THREE.AnimationMixer;
+  private actions = new Map<string, THREE.AnimationAction>();
+  private current = '';
+  readonly model: THREE.Object3D;
+  private weapons = new Map<string, THREE.Object3D>();
+
+  constructor(name: ModelName, height: number) {
+    const { root, clips } = cloneCharacter(name);
+    this.model = root;
+    // 量出原始高度，統一縮放到指定身高
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    root.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh) box.expandByObject(o);
+    });
+    if (box.isEmpty()) box.setFromObject(root);
+    const h = Math.max(0.1, box.max.y - box.min.y);
+    root.scale.setScalar(height / h);
+    root.position.y = -box.min.y * (height / h);
+    root.traverse((o) => {
+      if (WEAPON_NODES.includes(o.name)) {
+        this.weapons.set(o.name, o);
+        o.visible = false;
+      }
+      const m = o as THREE.SkinnedMesh;
+      if (m.isSkinnedMesh) m.frustumCulled = false;
+    });
+    this.group.add(root);
+    this.mixer = new THREE.AnimationMixer(root);
+    for (const c of clips) {
+      const name = c.name.includes('|') ? c.name.split('|').pop()! : c.name;
+      this.actions.set(name, this.mixer.clipAction(c));
+    }
+  }
+
+  has(name: string) {
+    return this.actions.has(name);
+  }
+
+  play(name: string, fade = 0.2, timeScale = 1) {
+    const next = this.actions.get(name);
+    if (!next) return;
+    next.timeScale = timeScale;
+    if (this.current === name) return;
+    const prev = this.actions.get(this.current);
+    next.reset().setEffectiveWeight(1).fadeIn(fade).play();
+    if (prev) prev.fadeOut(fade);
+    this.current = name;
+  }
+
+  /** 換手上的武器（第一階段先空手）*/
+  showWeapon(name: string | null) {
+    this.weapons.forEach((o, k) => (o.visible = k === name));
+  }
+
+  update(dt: number) {
+    this.mixer.update(dt);
+  }
+
+  dispose() {
+    this.mixer.stopAllAction();
+  }
+}
