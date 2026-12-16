@@ -71,7 +71,8 @@ function outward(side: Side) {
 
 const glassMat = new THREE.MeshStandardMaterial({ color: 0x223038, roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.55 });
 const frameMat = new THREE.MeshStandardMaterial({ color: 0x3a2c20, roughness: 0.9 });
-const doorMat = new THREE.MeshStandardMaterial({ color: 0x5b3b24, roughness: 0.8 });
+const doorMat = new THREE.MeshStandardMaterial({ color: 0x9a6a3a, roughness: 0.7 });
+const frameLight = new THREE.MeshStandardMaterial({ color: 0xd8cdb4, roughness: 0.8 });
 const knobMat = new THREE.MeshStandardMaterial({ color: 0xb89a4a, roughness: 0.4, metalness: 0.7 });
 
 function buildHouse(spec: HouseSpec, scene: THREE.Scene, col: CollisionWorld): House {
@@ -135,6 +136,17 @@ function buildHouse(spec: HouseSpec, scene: THREE.Scene, col: CollisionWorld): H
         walls.add(sill);
       } else {
         addWallPiece(mid.x, mid.z, f.ax, op.w, DOOR_H, WALL_H, false);
+        // 門框（淺色，遠遠就看得到門在哪）
+        for (const t of [a, b]) {
+          const pp = at(t);
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, DOOR_H + 0.1, T + 0.12), frameLight);
+          post.position.set(pp.x, (DOOR_H + 0.1) / 2, pp.z);
+          if (f.ax !== 1) post.rotation.y = Math.PI / 2;
+          walls.add(post);
+        }
+        const top = new THREE.Mesh(f.ax === 1 ? new THREE.BoxGeometry(op.w + 0.24, 0.12, T + 0.12) : new THREE.BoxGeometry(T + 0.12, 0.12, op.w + 0.24), frameLight);
+        top.position.set(mid.x, DOOR_H + 0.06, mid.z);
+        walls.add(top);
         // 門：鉸鍊在開口的一側
         const hinge = at(a);
         const pivot = new THREE.Group();

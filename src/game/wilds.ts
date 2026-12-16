@@ -16,6 +16,9 @@ export interface ResourceNode {
 
 export interface Wilds {
   nodes: ResourceNode[];
+  /** 擋住鏡頭的樹會縮矮（跟房子切開一樣）*/
+  treeLayers: { mesh: THREE.InstancedMesh; list: ResourceNode[] }[];
+  treeCut: Map<THREE.InstancedMesh, Float32Array>;
   grass: THREE.InstancedMesh;
   grassMax: number;
 }
@@ -194,11 +197,11 @@ export function buildWilds(scene: THREE.Scene, col: CollisionWorld): Wilds {
   const { trunk, crown } = pineGeometry();
   const barkMat = new THREE.MeshStandardMaterial({ map: barkTexture(), roughness: 1 });
   const needleMat = new THREE.MeshStandardMaterial({ map: needleTexture(), roughness: 1, flatShading: true });
-  make(trunk, barkMat, trees);
-  make(crown, needleMat, trees, 1, (c, n) => c.setHSL(0.36 + ((n.x * 0.37) % 0.05), 0.25, 0.5 + ((n.z * 0.13) % 0.15)));
+  const trunkMesh = make(trunk, barkMat, trees);
+  const crownMesh = make(crown, needleMat, trees, 1, (c, n) => c.setHSL(0.36 + ((n.x * 0.37) % 0.05), 0.25, 0.5 + ((n.z * 0.13) % 0.15)));
 
   const dead = nodes.filter((n) => n.kind === 'deadtree');
-  make(deadTreeGeometry(), new THREE.MeshStandardMaterial({ color: 0x3b2e24, roughness: 1, flatShading: true }), dead);
+  const deadMesh = make(deadTreeGeometry(), new THREE.MeshStandardMaterial({ color: 0x3b2e24, roughness: 1, flatShading: true }), dead);
 
   const rockGeo = new THREE.IcosahedronGeometry(1, 0);
   const rp = rockGeo.attributes.position as THREE.BufferAttribute;
@@ -242,6 +245,49 @@ export function buildWilds(scene: THREE.Scene, col: CollisionWorld): Wilds {
     grassList.push({ kind: 'grass', x: p.x, z: p.z, scale: 0.7 + rnd() * 0.7 });
   }
   const grass = make(grassGeo, grassMat, grassList, 1, undefined, false);
-  return { nodes, grass, grassMax: grassList.length };
+  const treeLayers = [
+    { mesh: trunkMesh, list: trees },
+    { mesh: crownMesh, list: trees },
+    { mesh: deadMesh, list: dead },
+  ];
+  const treeCut = new Map<THREE.InstancedMesh, Float32Array>();
+  treeLayers.forEach((l) => treeCut.set(l.mesh, new Float32Array(l.list.length)));
+  return { nodes, grass, grassMax: grassList.length, treeLayers, treeCut };
+}
+
+const tmpObj = new THREE.Object3D();
+/** 擋在鏡頭和玩家中間的樹，縮成矮樹樁，玩家才看得到自己 */
+export function updateTreeCutaway(w: Wilds, camX: number, camZ: number, px: number, pz: number, dt: number) {
+  const dx = px - camX;
+  const dz = pz - camZ;
+  const len2 = dx * dx + dz * dz || 1;
+  for (const layer of w.treeLayers) {
+    const cut = w.treeCut.get(layer.mesh)!;
+    let dirty = false;
+    for (let i = 0; i < layer.list.length; i++) {
+      const n = layer.list[i];
+      if (Math.abs(n.x - px) > 30 || Math.abs(n.z - pz) > 30) {
+        if (cut[i] === 0) continue;
+      }
+      // 樹離「鏡頭→玩家」這條線多近
+      let t = ((n.x - camX) * dx + (n.z - camZ) * dz) / len2;
+      t = Math.max(0, Math.min(1.15, t));
+      const qx = camX + dx * t - n.x;
+      const qz = camZ + dz * t - n.z;
+      const near = qx * qx + qz * qz < (2.2 * n.scale) ** 2 && t > 0.15;
+      const nearPlayer = (n.x - px) ** 2 + (n.z - pz) ** 2 < 9;
+      const target = near || nearPlayer ? 1 : 0;
+      if (cut[i] === target) continue;
+      cut[i] += Math.sign(target - cut[i]) * Math.min(Math.abs(target - cut[i]), dt * 4);
+      const sy = 1 - cut[i] * 0.82;
+      tmpObj.position.set(n.x, 0, n.z);
+      tmpObj.rotation.set(0, (n.x * 13.1 + n.z * 7.7) % (Math.PI * 2), 0);
+      tmpObj.scale.set(n.scale, n.scale * sy, n.scale);
+      tmpObj.updateMatrix();
+      layer.mesh.setMatrixAt(i, tmpObj.matrix);
+      dirty = true;
+    }
+    if (dirty) layer.mesh.instanceMatrix.needsUpdate = true;
+  }
 }
 

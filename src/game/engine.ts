@@ -7,7 +7,7 @@ import { QUALITY_SPECS, qualityStore, type Quality } from './quality';
 import { mulberry32 } from './rng';
 import { readSave, writeSave, type SaveData } from './save';
 import { buildTown, updateDoors, type Door, type Town } from './town';
-import { buildWilds, type Wilds } from './wilds';
+import { buildWilds, updateTreeCutaway, type Wilds } from './wilds';
 import { Zombie, defaultZombieSpawns, updateZombies } from './zombies';
 
 export interface HudState {
@@ -71,7 +71,7 @@ export class Engine {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.25;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     host.appendChild(this.renderer.domElement);
     this.renderer.domElement.style.display = 'block';
@@ -113,6 +113,8 @@ export class Engine {
 
     this.spawnZombies(defaultZombieSpawns());
     this.placeCamera(true);
+    // 測試用：在主控台可以用 __duskfall 看狀態
+    (window as unknown as { __duskfall: Engine }).__duskfall = this;
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.loop);
   }
@@ -263,6 +265,20 @@ export class Engine {
     if (this.playing) this.save();
   };
 
+  /** 測試用：直接跳到某個時間 */
+  debugSetHour(h: number) {
+    this.hour = h;
+  }
+  debugTeleport(x: number, z: number, yaw?: number) {
+    this.px = x;
+    this.pz = z;
+    if (yaw !== undefined) this.camYaw = yaw;
+    this.placeCamera(true);
+  }
+  debugState() {
+    return { x: this.px, z: this.pz, hour: this.hour, day: this.day, door: this.nearDoor?.id ?? null, zombies: this.zombies.length };
+  }
+
   rotateCamera(delta: number) {
     this.camYaw += delta;
   }
@@ -299,6 +315,7 @@ export class Engine {
     } else {
       // 標題畫面：鏡頭慢慢繞著小鎮轉
       this.camYaw += dt * 0.05;
+      this.camDist += (34 - this.camDist) * Math.min(1, dt * 2);
       this.player.update(dt);
     }
     // Q / E 轉鏡頭
@@ -310,6 +327,7 @@ export class Engine {
     this.updateSky();
     this.placeCamera(false, dt);
     this.updateCutaway(dt);
+    if (this.playing) updateTreeCutaway(this.wilds, this.camera.position.x, this.camera.position.z, this.px, this.pz, dt);
 
     this.hudTimer += dt;
     if (this.hudTimer > 0.2) {
