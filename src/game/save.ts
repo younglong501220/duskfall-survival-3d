@@ -1,3 +1,4 @@
+import type { Look } from './look';
 // 自動存檔（這台裝置的瀏覽器裡）。key 跟兩款原作分開。
 export const SAVE_KEY = 'duskfall-survival-3d-save-v1';
 
@@ -33,7 +34,7 @@ export interface SaveData {
   weather?: { kind: string; left: number };
   // ---- 第五階段 ----
   /** 選的主角外型和名字 */
-  hero?: { id: string; name: string };
+  hero?: { id: string; name: string; look?: Look };
 }
 
 export function readSave(): SaveData | null {

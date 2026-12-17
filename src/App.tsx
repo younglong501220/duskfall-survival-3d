@@ -11,6 +11,7 @@ import { MapPanel } from './ui/MapPanel';
 import { HelpPanel } from './ui/HelpPanel';
 import { HeroSelect } from './ui/HeroSelect';
 import type { HeroId } from './game/heroes';
+import type { Look } from './game/look';
 import { MUSIC_MODES, sound, TRACK_LABEL, type AudioPrefs } from './audio/sound';
 import { BagPanel, BodyPanel, CampPanel, CraftPanel, StatusChips, Vitals, type PanelKind } from './ui/Survival';
 
@@ -164,12 +165,12 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [hint, mode]);
 
-  const startGame = (fresh: boolean, pick?: { id: HeroId; name: string }) => {
+  const startGame = (fresh: boolean, pick?: { id: HeroId; name: string; look?: Look }) => {
     const eng = engine.current;
     if (!eng) return;
     if (fresh) clearSave();
     // 死掉重來：沿用同一個主角
-    eng.start(fresh ? null : readSave(), pick ?? { id: eng.heroId, name: eng.heroName });
+    eng.start(fresh ? null : readSave(), pick ?? { id: eng.heroId, name: eng.heroName, look: eng.heroLook });
     setConfirmNew(false);
     setPicking(false);
     setPanel(null);
@@ -220,7 +221,7 @@ export default function App() {
               <div className="mt-2 text-xs text-white/60">載入中 {Math.round(progress * 100)}%</div>
             </div>
           ) : picking ? (
-            <HeroSelect onStart={(id, name) => startGame(true, { id, name })} onBack={() => setPicking(false)} />
+            <HeroSelect onStart={(id, name, look) => startGame(true, { id, name, look })} onBack={() => setPicking(false)} />
           ) : confirmNew ? (
             <div className="panel mt-10 w-72 rounded-2xl p-5">
               <p className="text-sm">開新遊戲會蓋掉目前的存檔（第 {save?.day} 天），確定嗎？</p>

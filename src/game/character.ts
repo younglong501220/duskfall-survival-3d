@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { cloneCharacter, type ModelName } from './assets';
-import { recolorTexture } from './heroes';
+import { BodyLook, type BaseBody, type Look, type Slot } from './look';
 
 const WEAPON_NODES = ['Axe', 'Guitar', 'Knife', 'Pistol', 'Rifle', 'Shotgun', 'SMG', 'Spear', 'WoodenBat_Barbed', 'WoodenBat_Saw'];
 
@@ -13,7 +13,9 @@ export class AnimatedCharacter {
   readonly model: THREE.Object3D;
   private weapons = new Map<string, THREE.Object3D>();
 
-  constructor(name: ModelName, height: number, recolor?: { key: string; pairs: [number, number][] }) {
+  private bodyLook: BodyLook | null = null;
+
+  constructor(name: ModelName, height: number, dress?: { body: BaseBody; look?: Look; colors?: Partial<Record<Slot, number>> }) {
     const { root, clips } = cloneCharacter(name);
     this.model = root;
     // 量出原始高度，統一縮放到指定身高
@@ -33,16 +35,24 @@ export class AnimatedCharacter {
       }
       const m = o as THREE.SkinnedMesh;
       if (m.isSkinnedMesh) m.frustumCulled = false;
-      // 換色：複製一份材質，貼圖換成改過顏色的版本
-      if (recolor && recolor.pairs.length && (m as THREE.Mesh).isMesh) {
-        const mat = m.material as THREE.MeshStandardMaterial;
-        if (mat && mat.map) {
-          const nm = mat.clone();
-          nm.map = recolorTexture(recolor.key, mat.map, recolor.pairs);
-          m.material = nm;
-        }
-      }
     });
+    // 打扮：主角才有，各部位換顏色、戴頭飾
+    if (dress) {
+      let body: THREE.SkinnedMesh | null = null;
+      let head: THREE.Object3D | null = null;
+      root.traverse((o) => {
+        const m = o as THREE.SkinnedMesh;
+        if (m.isSkinnedMesh && !WEAPON_NODES.includes(m.name) && m.name !== 'Shoulder') {
+          const cur = body as THREE.SkinnedMesh | null;
+          if (!cur || (cur.name !== dress.body && (m.name === dress.body || m.geometry.getAttribute('position').count > cur.geometry.getAttribute('position').count))) body = m;
+        }
+        if ((o as THREE.Bone).isBone && o.name === 'Head') head = o;
+      });
+      if (body) {
+        this.bodyLook = new BodyLook(dress.body, body, head);
+        this.bodyLook.apply(dress.look ?? {}, dress.colors);
+      }
+    }
     this.group.add(root);
     this.mixer = new THREE.AnimationMixer(root);
     for (const c of clips) {
@@ -93,7 +103,13 @@ export class AnimatedCharacter {
     this.mixer.update(dt);
   }
 
+  /** 換打扮（主角才有） */
+  setLook(look: Look, colors?: Partial<Record<Slot, number>>) {
+    this.bodyLook?.apply(look, colors);
+  }
+
   dispose() {
     this.mixer.stopAllAction();
+    this.bodyLook?.dispose();
   }
 }

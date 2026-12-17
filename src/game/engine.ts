@@ -46,6 +46,7 @@ import {
 } from './survival';
 import { zombieInfo } from './guide';
 import { cleanName, DEFAULT_HERO, heroOf, type HeroId } from './heroes';
+import { cleanLook, type Look } from './look';
 import { nearestNode, refreshNode, type ResourceNode } from './wilds';
 import { clearSave } from './save';
 import { Weather, WEATHER_ICON, WEATHER_LABEL, tintSky, type WeatherKind } from './weather';
@@ -321,15 +322,23 @@ export class Engine {
   /** 現在的主角外型和名字 */
   heroId: HeroId = DEFAULT_HERO;
   heroName = heroOf(DEFAULT_HERO).name;
+  /** 玩家自己的打扮 */
+  heroLook: Look | undefined;
 
   /** 換主角外型：手電筒、火把這些掛在身上的東西搬到新模型上 */
-  setHero(id: HeroId, name?: string) {
+  setHero(id: HeroId, name?: string, look?: Look) {
     const h = heroOf(id);
     this.heroName = cleanName(name, h);
-    if (this.player && this.heroId === h.id) return;
+    const dress = cleanLook(look);
+    if (this.player && this.heroId === h.id) {
+      if (JSON.stringify(dress ?? {}) !== JSON.stringify(this.heroLook ?? {})) this.player.setLook(dress ?? {}, h.colors);
+      this.heroLook = dress;
+      return;
+    }
     this.heroId = h.id;
+    this.heroLook = dress;
     const old = this.player;
-    const next = new AnimatedCharacter(h.model, h.height, h.recolor ? { key: h.id, pairs: h.recolor } : undefined);
+    const next = new AnimatedCharacter(h.model, h.height, { body: h.body, look: dress, colors: h.colors });
     if (old) {
       for (const c of [...old.group.children]) if (c !== old.model) next.group.add(c);
       next.group.position.copy(old.group.position);
@@ -342,9 +351,9 @@ export class Engine {
     next.play('Idle', 0);
   }
 
-  start(save: SaveData | null, pick?: { id: HeroId; name: string }) {
-    if (save) this.setHero(heroOf(save.hero?.id).id, save.hero?.name);
-    else if (pick) this.setHero(pick.id, pick.name);
+  start(save: SaveData | null, pick?: { id: HeroId; name: string; look?: Look }) {
+    if (save) this.setHero(heroOf(save.hero?.id).id, save.hero?.name, save.hero?.look);
+    else if (pick) this.setHero(pick.id, pick.name, pick.look);
     if (save) {
       this.day = save.day;
       this.hour = save.hour;
@@ -474,7 +483,7 @@ export class Engine {
     for (const w of this.town.windows) if (w.hp < WIN_HP || w.bar || w.broken) winState[w.id] = [Math.round(w.hp), w.bar, Math.round(w.bhp), w.broken];
     const ok = writeSave({
       v: 5,
-      hero: { id: this.heroId, name: this.heroName },
+      hero: { id: this.heroId, name: this.heroName, look: this.heroLook },
       savedAt: Date.now(),
       day: this.day,
       hour: this.hour,
